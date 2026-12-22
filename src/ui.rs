@@ -1,0 +1,1044 @@
+use crate::language::tr;
+use crate::{
+    display::*,
+    monitor::{Column, Settings, alarm_text},
+    quota::{ALL, Alert, Limit},
+};
+use chrono::{Local, TimeZone};
+use eframe::egui::{
+    self, Color32 as Color, Context, Key, Sense, Ui, Vec2, ViewportCommand as View, vec2,
+};
+use std::time::{Duration, Instant};
+
+pub fn reset_label(row: &Limit, now: i64) -> String {
+    let Some(t) = row.reset else {
+        return row
+            .reset_text
+            .as_ref()
+            .map(|s| format!("{} {s}", tr("Reset", "Resets")))
+            .unwrap_or_default();
+    };
+    if t <= now {
+        return tr("Reset ausstehend", "Reset pending").into();
+    }
+    Local
+        .timestamp_opt(t, 0)
+        .single()
+        .map(|d| {
+            d.format(tr("Reset %d.%m. %H:%M", "Resets %b %d, %H:%M"))
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn design(settings: &Settings, chooser: bool) -> Vec2 {
+    if chooser {
+        vec2(460., 404.)
+    } else if settings.terminal {
+        vec2(736., 708.)
+    } else {
+        vec2((settings.sources.len() as f32 * 354. + 12.).max(424.), 564.)
+    }
+}
+
+pub fn icon() -> egui::IconData {
+    let mut rgba = Vec::new();
+    for y in 0..64 {
+        for x in 0..64 {
+            let mut color = BG;
+            for (i, p) in ALL.into_iter().enumerate() {
+                if (11 + i * 16..21 + i * 16).contains(&x) && (32 - i * 10..51).contains(&y) {
+                    color = accent(p);
+                }
+            }
+            rgba.extend_from_slice(&color.to_array());
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    }
+}
+
+fn native_options(app: &App) -> eframe::NativeOptions {
+    let settings = &app.settings;
+    let choose = app.dialog();
+    let base = design(settings, choose);
+    let size = if choose { base } else { base * settings.scale };
+    let mut options = eframe::NativeOptions {
+        event_loop_builder: Some(Box::new(crate::platform::window)),
+        persist_window: false,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("LLM Status Monitor")
+            .with_app_id(
+                [
+                    if settings.terminal {
+                        "llm-status-monitor-terminal"
+                    } else {
+                        match settings.sources.len() {
+                            1 => "llm-status-monitor-single",
+                            2 => "llm-status-monitor-pair",
+                            _ => "llm-status-monitor",
+                        }
+                    },
+                    "llm-status-monitor-mini",
+                    "llm-status-monitor-settings",
+                    "llm-status-monitor-about",
+                ][app.slot()],
+            )
+            .with_icon(icon())
+            .with_inner_size(size)
+            .with_min_inner_size(if choose { base } else { base * 0.25 })
+            .with_max_inner_size(if choose { base } else { base * 2. })
+            .with_maximize_button(false),
+        ..Default::default()
+    };
+    if app.compact && !choose {
+        let w = settings
+            .compact_width
+            .unwrap_or(320. * settings.sources.len() as f32 + 54.);
+        options.viewport = options
+            .viewport
+            .with_inner_size([w, 62.])
+            .with_min_inner_size([220., 62.])
+            .with_max_inner_size([8192., 62.]);
+    }
+    if let Some(position) = app.position() {
+        options.viewport = options.viewport.with_position(position);
+    }
+    options
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Show,
+    Choose,
+    Refresh,
+    Quit,
+}
+
+pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> eframe::Result {
+    let mut app = App::new(settings, choose, persist);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.tray = match crate::platform::connect(tx, hidden, choose) {
+        Ok(Some(tray)) => Some(tray),
+        Ok(None) => return Ok(()), // Another instance received the request.
+        Err(err) => {
+            eprintln!("System tray unavailable: {err}");
+            None
+        }
+    };
+    app.actions = Some(rx);
+    let mut visible = !hidden || choose || app.tray.is_none();
+    loop {
+        if visible {
+            app.startup = None;
+            app.size = None;
+            app.resizing = None;
+            app.requested = None;
+            app.reopen = false;
+            app.placement = None;
+            let options = native_options(&app);
+            eframe::run_native(
+                "LLM Status Monitor",
+                options,
+                Box::new(|cc| {
+                    app.startup = Some(Instant::now());
+                    crate::platform::theme(&cc.egui_ctx);
+                    Ok(Box::new(&mut app))
+                }),
+            )?;
+            if app.dirty {
+                app.store();
+            }
+            if app.reopen && !app.quit {
+                continue;
+            }
+            if app.quit || app.tray.is_none() || app.columns.is_empty() {
+                return Ok(());
+            }
+            app.compact = false;
+            app.about = false;
+            app.draft = None;
+            visible = false;
+        }
+        // Keep the measurements and their deadlines alive without a GPU window.
+        app.poll(None);
+        if app.tray.is_none() {
+            visible = true;
+            continue;
+        }
+        let wait = app.tray.as_ref().unwrap().idle();
+        match app.actions.as_ref().unwrap().recv_timeout(wait) {
+            Ok(Action::Quit) => return Ok(()),
+            Ok(Action::Refresh) => app.refresh(),
+            Ok(action) => {
+                if action == Action::Choose {
+                    app.draft = Some(app.settings.clone());
+                }
+                visible = true;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(_) => {}
+        }
+    }
+}
+
+struct App {
+    compact: bool,
+    about: bool,
+    reopen: bool,
+    dirty: bool,
+    tray: Option<crate::platform::Tray>,
+    actions: Option<std::sync::mpsc::Receiver<Action>>,
+    quit: bool,
+
+    settings: Settings,
+    draft: Option<Settings>,
+    columns: Vec<Column>,
+    focus: Option<usize>,
+    persist: bool,
+    save_failed: bool,
+    size: Option<Vec2>,
+    resizing: Option<(Vec2, Instant)>,
+    requested: Option<Instant>,
+    placement: Option<(Instant, egui::Pos2)>,
+    startup: Option<Instant>,
+}
+
+impl App {
+    fn new(settings: Settings, choose: bool, persist: bool) -> Self {
+        let columns = if choose {
+            vec![]
+        } else {
+            settings.sources.iter().copied().map(Column::new).collect()
+        };
+        Self {
+            compact: false,
+            about: false,
+            reopen: false,
+            dirty: false,
+            tray: None,
+            actions: None,
+            quit: false,
+            draft: choose.then(|| settings.clone()),
+            columns,
+            settings,
+            focus: None,
+            persist,
+            save_failed: false,
+            size: None,
+            resizing: None,
+            requested: None,
+            placement: None,
+            startup: Some(Instant::now()),
+        }
+    }
+    fn dialog(&self) -> bool {
+        self.about || self.draft.is_some()
+    }
+    fn slot(&self) -> usize {
+        if self.about {
+            3
+        } else if self.draft.is_some() {
+            2
+        } else if self.compact {
+            1
+        } else {
+            0
+        }
+    }
+    fn position(&self) -> Option<egui::Pos2> {
+        self.settings.positions[self.slot()]
+            .or(self.settings.positions[0])
+            .filter(|pos| pos.iter().all(|n| n.is_finite() && n.abs() < 32000.))
+            .map(egui::Pos2::from)
+    }
+    fn restore(&mut self, ctx: &Context) {
+        // Some window managers report the client origin but move the outer
+        // frame. Compensate for the measured decoration offset once.
+        if let Some((sent, target)) = self.placement {
+            if sent.elapsed() < Duration::from_millis(130) {
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            }
+            self.placement = None;
+            if let Some(actual) = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min)) {
+                let delta = target - actual;
+                if (1.0..96.0).contains(&delta.abs().max_elem()) {
+                    ctx.send_viewport_cmd(View::OuterPosition(target + delta));
+                    self.requested = Some(Instant::now());
+                }
+            }
+        }
+
+        let Some(start) = self.startup else {
+            return;
+        };
+        // Window managers can replay saved geometry in several passes after
+        // mapping. Do not treat their intermediate sizes as a user drag.
+        let delay = if std::env::var_os("KDE_FULL_SESSION").is_some() {
+            2100
+        } else {
+            260
+        };
+        if start.elapsed() < Duration::from_millis(delay) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        self.startup = None;
+        let mut size = design(&self.settings, self.dialog());
+        if self.compact {
+            size = vec2(
+                self.settings
+                    .compact_width
+                    .unwrap_or(320. * self.settings.sources.len() as f32 + 54.),
+                62.,
+            );
+        } else if !self.dialog() {
+            size *= self.settings.scale;
+        }
+        if ctx.input(|i| {
+            i.viewport()
+                .inner_rect
+                .is_some_and(|r| (r.size() - size).abs().max_elem() > 1.)
+        }) {
+            ctx.send_viewport_cmd(View::InnerSize(size));
+        }
+        if let Some(position) = self.position()
+            && ctx.input(|i| {
+                i.viewport()
+                    .outer_rect
+                    .is_some_and(|r| (r.min - position).abs().max_elem() > 0.9)
+            })
+        {
+            self.placement = Some((Instant::now(), position));
+            ctx.send_viewport_cmd(View::OuterPosition(position));
+        }
+        self.requested = Some(Instant::now());
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+    fn track_position(&mut self, ctx: &Context) {
+        if self.reopen
+            || self.placement.is_some()
+            || self.startup.is_some()
+            || self
+                .requested
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        let Some(rect) = ctx.input(|i| i.viewport().outer_rect) else {
+            return;
+        };
+        let slot = self.slot();
+        let pos = Some([rect.min.x, rect.min.y]);
+        if self.settings.positions[slot] != pos {
+            self.settings.positions[slot] = pos;
+            self.dirty = true;
+        }
+        if slot == 1 {
+            let width = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()));
+            if width.is_some() && self.settings.compact_width != width {
+                self.settings.compact_width = width;
+                self.dirty = true;
+            }
+        }
+        if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
+            self.store();
+        }
+    }
+    fn reopen(&mut self, ctx: &Context) {
+        self.reopen = true;
+        ctx.send_viewport_cmd(View::Close);
+    }
+    fn minimize(&mut self, ctx: &Context) {
+        if self.columns.is_empty() || self.reopen {
+            return;
+        }
+        if self.compact {
+            if self.tray.is_some() {
+                ctx.send_viewport_cmd(View::Close);
+            }
+            return;
+        }
+        self.draft = None;
+        self.about = false;
+        self.compact = true;
+        self.reopen(ctx);
+    }
+    fn refresh(&mut self) {
+        for col in &mut self.columns {
+            col.due = 0;
+        }
+    }
+    fn poll(&mut self, ctx: Option<&Context>) {
+        let now = Local::now().timestamp();
+        for col in &mut self.columns {
+            col.tick(ctx, now, &self.settings);
+        }
+        if self.tray.as_mut().is_some_and(|t| !t.available()) {
+            self.tray = None;
+        }
+    }
+    fn store(&mut self) {
+        self.dirty = false;
+        if self.persist {
+            self.save_failed = self.settings.save().is_err();
+        }
+    }
+    fn select(&mut self, mut settings: Settings) {
+        settings.positions = self.settings.positions;
+        if settings.sources != self.settings.sources {
+            settings.compact_width = None;
+        }
+
+        let mut old = std::mem::take(&mut self.columns);
+        self.columns = settings
+            .sources
+            .iter()
+            .map(|&p| {
+                old.iter()
+                    .position(|c| c.provider == p)
+                    .map(|i| old.remove(i))
+                    .unwrap_or_else(|| Column::new(p))
+            })
+            .collect();
+        let change = (settings.minutes - self.settings.minutes) * 60;
+        for col in &mut self.columns {
+            if col.due > 0 {
+                col.due += change;
+            }
+        }
+        self.settings = settings;
+        self.focus = None;
+        self.draft = None;
+        self.store();
+    }
+    fn resize(&mut self, ctx: &Context) {
+        let base = design(&self.settings, self.dialog());
+        let scale = if self.dialog() {
+            1.
+        } else {
+            self.settings.scale
+        };
+        ctx.send_viewport_cmd(View::MinInnerSize(if self.dialog() {
+            base
+        } else {
+            base * 0.25
+        }));
+        ctx.send_viewport_cmd(View::MaxInnerSize(if self.dialog() {
+            base
+        } else {
+            base * 2.
+        }));
+        ctx.send_viewport_cmd(View::InnerSize(base * scale));
+        self.resizing = None;
+        self.requested = Some(Instant::now());
+        ctx.request_repaint();
+    }
+    fn canvas(&mut self, ui: &Ui) -> Canvas {
+        let base = design(&self.settings, self.dialog());
+        let area = ui.max_rect();
+        let size = area.size();
+        let last = self.size.replace(size).unwrap_or(size);
+        if self
+            .requested
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(600))
+        {
+            self.requested = None;
+        }
+        if last != size && self.startup.is_none() && self.requested.is_none() && !self.dialog() {
+            let start = self.resizing.map_or(last, |r| r.0);
+            self.resizing = Some((start, Instant::now()));
+        }
+        if let Some((start, since)) = self.resizing {
+            if since.elapsed() > Duration::from_millis(230) {
+                let delta = (size - start).abs();
+                self.settings.scale = if delta.x < 1. {
+                    size.y / base.y
+                } else if delta.y < 1. {
+                    size.x / base.x
+                } else {
+                    (size / base).min_elem()
+                }
+                .clamp(0.25, 2.);
+                self.store();
+                self.resize(ui.ctx());
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(60));
+            }
+        }
+        let s = (size / base).min_elem();
+        Canvas {
+            origin: area.center() - base * s / 2.,
+            p: ui.painter().clone(),
+            w: base.x,
+            h: base.y,
+            s,
+        }
+    }
+    fn picker(&mut self, ui: &mut Ui, c: &Canvas) {
+        let draft = self.draft.as_mut().unwrap();
+        c.text(
+            22.,
+            30.,
+            tr(
+                "Welche Anbieter möchtest du sehen?",
+                "Which providers do you want to see?",
+            ),
+            22.,
+            TEXT,
+        );
+        c.text(
+            22.,
+            59.,
+            tr(
+                "Nur ausgewählte Terminalprogramme werden aufgerufen.",
+                "Only the selected command-line clients will run.",
+            ),
+            14.,
+            DIM,
+        );
+        for (i, p) in ALL.into_iter().enumerate() {
+            let y = 82. + i as f32 * 51.;
+            let selected = draft.sources.contains(&p);
+            let rect = c.rect(20., y, c.w - 40., 45.);
+            let response = ui
+                .interact(rect, ui.scope_id().with(("select", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            c.fill(
+                rect,
+                7.,
+                if response.hovered() || response.has_focus() {
+                    Color::from_rgb(50, 56, 70)
+                } else {
+                    PANEL
+                },
+            );
+            c.fill(
+                c.rect(34., y + 13., 19., 19.),
+                4.,
+                if selected { accent(p) } else { DIM },
+            );
+            if selected {
+                c.p.line_segment([c.at(38., y + 22.), c.at(42., y + 26.)], (2. * c.s, BG));
+                c.p.line_segment([c.at(42., y + 26.), c.at(49., y + 18.)], (2. * c.s, BG));
+            } else {
+                c.fill(c.rect(36., y + 15., 15., 15.), 3., BG);
+            }
+            c.text(68., y + 22., p.title(), 17., TEXT);
+            c.right(c.w - 34., y + 22., p.cli(), 14., DIM);
+            if response.clicked() {
+                if selected {
+                    draft.sources.retain(|&s| s != p);
+                } else {
+                    draft.sources.push(p);
+                    draft.sources.sort_by_key(|s| *s as usize);
+                }
+            }
+        }
+        let rect = c.rect(20., 239., c.w - 40., 34.);
+        let toggle = ui
+            .interact(rect, ui.scope_id().with("notify"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        c.fill(
+            c.rect(22., 247., 32., 18.),
+            9.,
+            if draft.notify { BLUE } else { DIM },
+        );
+        c.fill(
+            c.rect(if draft.notify { 38. } else { 24. }, 249., 14., 14.),
+            7.,
+            BG,
+        );
+        c.text(
+            66.,
+            256.,
+            tr(
+                "Desktop-Hinweis bei 20 %, 5 % und 0 % Rest",
+                "Notify me at 20%, 5% and 0% remaining",
+            ),
+            15.,
+            if toggle.hovered() || toggle.has_focus() {
+                BLUE
+            } else {
+                TEXT
+            },
+        );
+        if toggle.clicked() {
+            draft.notify = !draft.notify;
+        }
+        c.text(
+            22.,
+            302.,
+            tr("Aktualisieren alle", "Refresh every"),
+            15.,
+            TEXT,
+        );
+        if c.button(ui, "slower", c.rect(170., 285., 34., 34.), "−", false) {
+            draft.minutes = (draft.minutes - 1).max(*crate::monitor::MINUTES.start());
+        }
+        ui.put(
+            c.rect(210., 285., 56., 34.),
+            egui::DragValue::new(&mut draft.minutes)
+                .range(crate::monitor::MINUTES)
+                .speed(0.25),
+        );
+        if c.button(ui, "faster", c.rect(272., 285., 34., 34.), "+", false) {
+            draft.minutes = (draft.minutes + 1).min(*crate::monitor::MINUTES.end());
+        }
+        c.text(316., 302., tr("Min. (5–99)", "min (5–99)"), 15., DIM);
+        let n = draft.sources.len();
+        c.text(
+            22.,
+            362.,
+            match n {
+                0 => tr("Bitte auswählen", "Select a client"),
+                1 => tr("1 Spalte", "1 column"),
+                2 => tr("2 Spalten", "2 columns"),
+                _ => tr("3 Spalten", "3 columns"),
+            },
+            15.,
+            if n == 0 { AMBER } else { DIM },
+        );
+        let first = self.columns.is_empty();
+        let cancel = !first
+            && (c.button(
+                ui,
+                "cancel",
+                c.rect(176., 342., 112., 40.),
+                tr("Abbrechen", "Cancel"),
+                false,
+            ) || ui.input(|i| i.key_pressed(Key::Escape)));
+        let submit = c.button(
+            ui,
+            "apply",
+            c.rect(298., 342., 142., 40.),
+            if first {
+                tr("Monitor starten", "Start monitor")
+            } else {
+                tr("Übernehmen", "Apply")
+            },
+            n != 0,
+        );
+        if cancel {
+            self.draft = None;
+            self.reopen(ui.ctx());
+        } else if n > 0
+            && (submit
+                || (ui.input(|i| i.key_pressed(Key::Enter))
+                    && ui.memory(|m| m.focused().is_none())))
+        {
+            let next = self.draft.take().unwrap();
+            self.select(next);
+            self.reopen(ui.ctx());
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, c: &Canvas) -> bool {
+        let term = self.settings.terminal;
+        let a = c.button(
+            ui,
+            "columns",
+            c.rect(12., 11., 82., 34.),
+            tr("Spalten", "Columns"),
+            !term,
+        );
+        let b = c.button(ui, "term", c.rect(98., 11., 88., 34.), "Terminal", term);
+        if (a && term) || (b && !term) || ui.input(|i| i.key_pressed(Key::T)) {
+            self.settings.terminal = !term;
+            self.focus = None;
+            self.store();
+            self.resize(ui.ctx());
+            return true;
+        }
+        if c.button(
+            ui,
+            "choose",
+            c.rect(c.w - 223., 11., 97., 34.),
+            tr("Anbieter …", "Providers …"),
+            false,
+        ) {
+            self.draft = Some(self.settings.clone());
+            self.reopen(ui.ctx());
+            return true;
+        }
+        let busy = self.columns.iter().any(Column::busy);
+        if c.button(
+            ui,
+            "refresh",
+            c.rect(c.w - 120., 11., 108., 34.),
+            if busy {
+                tr("Abruf …", "Checking …")
+            } else {
+                tr("Aktualisieren", "Refresh")
+            },
+            false,
+        ) || ui.input(|i| i.key_pressed(Key::F5))
+        {
+            self.refresh();
+            ui.ctx().request_repaint();
+        }
+        if c.w >= 700. {
+            let text = if self.save_failed {
+                Some((
+                    tr(
+                        "Einstellungen nicht gespeichert",
+                        "Settings could not be saved",
+                    )
+                    .into(),
+                    RED,
+                ))
+            } else {
+                self.columns
+                    .iter()
+                    .filter(|col| col.error.is_none())
+                    .flat_map(|col| col.rows.iter().map(move |row| (col.provider, row)))
+                    .filter(|(_, r)| {
+                        r.alert() != Alert::Normal
+                            && r.reset.is_none_or(|t| t > Local::now().timestamp())
+                    })
+                    .max_by_key(|(_, r)| (r.short, r.alert()))
+                    .map(|(provider, r)| {
+                        let label = r.label();
+                        let text = format!("{} · {} · {}", provider.title(), label, alarm_text(r));
+                        (text, level_color(r.alert(), TEXT))
+                    })
+            };
+            if let Some((text, color)) = text {
+                let rect = c.rect(196., 11., c.w - 427., 34.);
+                let font = egui::FontId::proportional(14. * c.s);
+                let galley = c.p.layout_no_wrap(text.clone(), font, c.color(color));
+                let galley = if galley.size().x > rect.width() {
+                    c.p.layout(
+                        text,
+                        egui::FontId::proportional(12. * c.s),
+                        c.color(color),
+                        rect.width(),
+                    )
+                } else {
+                    galley
+                };
+                c.p.with_clip_rect(rect)
+                    .galley(rect.center() - galley.size() / 2., galley, color);
+            }
+        } else if self.save_failed {
+            c.text(189., 27., "!", 14., RED);
+        }
+        false
+    }
+
+    fn terminal_view(&mut self, ui: &mut Ui, c: &Canvas, now: i64) {
+        let mut x = 12.;
+        if self.columns.len() > 1 {
+            for (index, title) in std::iter::once((None, tr("Alle", "All"))).chain(
+                self.columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, col)| (Some(i), col.provider.title())),
+            ) {
+                let w = if index.is_none() { 62. } else { 126. };
+                if c.button(
+                    ui,
+                    title,
+                    c.rect(x, 54., w, 30.),
+                    title,
+                    self.focus == index,
+                ) {
+                    self.focus = index;
+                }
+                x += w + 5.;
+            }
+        }
+        let y = if self.columns.len() > 1 { 94. } else { 56. };
+        let rect = c.rect(12., y, c.w - 24., c.h - y - 46.);
+        c.fill(rect, 5., BLACK);
+        let key = format!("terminal-{:?}-{}", self.focus, self.columns.len());
+        scrolled(ui, rect, c.s, &key, true, |body| {
+            terminal(body, &self.columns, self.focus, now)
+        });
+    }
+
+    fn about(&mut self, ui: &mut Ui, c: &Canvas) {
+        c.text(20., 32., "LLM Status Monitor", 25., TEXT);
+        c.right(c.w - 20., 32., format!("v{}", crate::VERSION), 18., BLUE);
+        c.text(20., 74., "Copyright © 2026 S.F. WaveboSF", 18., TEXT);
+        c.text(
+            20.,
+            104.,
+            tr(
+                "Veröffentlicht unter der MIT-Lizenz",
+                "Released under the MIT License",
+            ),
+            16.,
+            BLUE,
+        );
+        let rect = c.rect(18., 126., c.w - 36., 205.);
+        c.fill(rect, 6., PANEL);
+        scrolled(ui, rect, c.s, "license", true, |body| {
+            22. + body.wrapped(
+                12.,
+                10.,
+                &include_str!("../LICENSE")
+                    .split("\n\n")
+                    .map(|p| p.replace('\n', " "))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                13.,
+                TEXT,
+            )
+        });
+        if c.button(
+            ui,
+            "back",
+            c.rect(c.w - 142., 348., 124., 36.),
+            tr("Zurück", "Back"),
+            true,
+        ) || ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.about = false;
+            self.reopen(ui.ctx());
+        }
+    }
+    fn footer(&mut self, ui: &mut Ui, c: &Canvas, now: i64) {
+        let y = c.h - 23.;
+        let next = self
+            .columns
+            .iter()
+            .filter(|col| !col.busy())
+            .map(|col| col.due)
+            .min()
+            .unwrap_or(now);
+        let seconds = (next - now).max(0);
+        c.mono(
+            14.,
+            y,
+            format!("Auto  {:02}:{:02}", seconds / 60, seconds % 60),
+            14.,
+            DIM,
+        );
+        if c.w > 670. {
+            c.text(
+                140.,
+                y,
+                tr(
+                    "F5   Abruf      T   Ansicht      M   Mini",
+                    "F5   Refresh      T   View      M   Mini",
+                ),
+                14.,
+                DIM,
+            );
+        }
+        if c.button(
+            ui,
+            "compact",
+            c.rect(c.w - 279., c.h - 39., 80., 31.),
+            tr("Kompakt", "Compact"),
+            false,
+        ) || ui.input(|i| i.key_pressed(Key::M))
+        {
+            self.minimize(ui.ctx());
+        }
+        if c.button(
+            ui,
+            "about",
+            c.rect(c.w - 193., c.h - 39., 76., 31.),
+            tr("Info", "About"),
+            false,
+        ) {
+            self.about = true;
+            self.reopen(ui.ctx());
+        }
+        let r = c.rect(c.w - 110., c.h - 39., 98., 31.);
+        let scale = ui
+            .interact(r, ui.scope_id().with("scale"), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text(tr(
+                "Ziehen zum Skalieren · Klick für 100 %",
+                "Drag to scale · Click for 100%",
+            ));
+        c.fill(r, 6., PANEL);
+        c.right(
+            c.w - 23.,
+            y,
+            format!("↔ {:3.0} %", c.s * 100.),
+            15.,
+            if scale.hovered() { TEXT } else { BLUE },
+        );
+        let delta = ui.input(|i| {
+            if i.key_pressed(Key::Plus) {
+                0.1
+            } else if i.key_pressed(Key::Minus) {
+                -0.1
+            } else {
+                0.
+            }
+        });
+        if scale.clicked() || scale.dragged() || delta != 0. {
+            self.settings.scale = if scale.clicked() {
+                1.
+            } else {
+                (self.settings.scale + scale.drag_delta().x / c.w + delta).clamp(0.25, 2.)
+            };
+            self.resize(ui.ctx());
+            if !scale.dragged() {
+                self.store();
+            }
+        }
+        if scale.drag_stopped() {
+            self.store();
+        }
+    }
+}
+
+impl eframe::App for &mut App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        themed(BG, visuals.dark_mode).to_normalized_gamma_f32()
+    }
+
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        crate::platform::theme(ctx);
+        self.poll(Some(ctx));
+        self.restore(ctx);
+        self.track_position(ctx);
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            self.minimize(ctx);
+        }
+        if self.tray.is_some() {
+            while let Ok(action) = self.actions.as_ref().unwrap().try_recv() {
+                match action {
+                    Action::Show | Action::Choose => {
+                        if action == Action::Choose {
+                            self.draft = Some(self.settings.clone());
+                            self.about = false;
+                            self.compact = false;
+                            self.reopen(ctx);
+                        } else if self.compact {
+                            self.compact = false;
+                            self.reopen(ctx);
+                        }
+                        ctx.send_viewport_cmd(View::Minimized(false));
+                        ctx.send_viewport_cmd(View::Focus);
+                    }
+                    Action::Refresh => self.refresh(),
+                    Action::Quit => {
+                        self.quit = true;
+                        ctx.send_viewport_cmd(View::Close);
+                    }
+                }
+            }
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if self.reopen {
+            return;
+        }
+        if self.compact {
+            if compact_view(ui, &self.columns, Local::now().timestamp())
+                || ui.input(|i| i.key_pressed(Key::M) || i.key_pressed(Key::Escape))
+            {
+                self.compact = false;
+                self.reopen(ui.ctx());
+            } else if ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+                    || i.key_pressed(Key::F5)
+            }) {
+                self.refresh();
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        let c = self.canvas(ui);
+        if self.about {
+            self.about(ui, &c);
+            return;
+        }
+        if self.draft.is_some() {
+            self.picker(ui, &c);
+            return;
+        }
+        let body = c.rect(
+            12.,
+            if self.settings.terminal && self.columns.len() > 1 {
+                94.
+            } else {
+                56.
+            },
+            c.w - 24.,
+            c.h - if self.settings.terminal && self.columns.len() > 1 {
+                140.
+            } else {
+                102.
+            },
+        );
+        if ui.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+                && i.pointer.interact_pos().is_some_and(|p| body.contains(p))
+        }) {
+            self.refresh();
+            ui.ctx().request_repaint();
+        }
+        if self.toolbar(ui, &c) {
+            return;
+        }
+        let now = Local::now().timestamp();
+        if self.settings.terminal {
+            self.terminal_view(ui, &c, now);
+        } else if let Some(index) = columns(ui, &c, &self.columns, now) {
+            self.focus = Some(index);
+            self.settings.terminal = true;
+            self.store();
+            self.resize(ui.ctx());
+        }
+        self.footer(ui, &c, now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quota::Provider::*;
+    #[test]
+    fn picker_is_quiet_and_changes_preserve_existing_poll_deadlines() {
+        let mut app = App::new(Settings::default(), true, false);
+        assert!(app.columns.is_empty());
+        app.select(Settings::default());
+        let wide = design(&app.settings, false);
+        assert_eq!(app.columns.len(), 3);
+        app.columns[2].due = 1042;
+        app.select(Settings {
+            sources: vec![Claude, Agy],
+            ..Settings::default()
+        });
+        let mid = design(&app.settings, false);
+        assert_eq!(app.columns.len(), 2);
+        assert_eq!(app.columns[1].due, 1042);
+        app.select(Settings {
+            sources: vec![Agy],
+            ..Settings::default()
+        });
+        let small = design(&app.settings, false);
+        assert!(wide.x > mid.x && mid.x > small.x);
+        assert_eq!(app.columns.len(), 1);
+        assert_eq!(app.columns[0].due, 1042);
+        app.select(Settings {
+            sources: vec![Codex, Agy],
+            terminal: true,
+            ..Settings::default()
+        });
+        assert_eq!(app.columns[0].due, 0);
+        assert_eq!(app.columns[1].due, 1042);
+        app.select(Settings {
+            minutes: 99,
+            ..app.settings.clone()
+        });
+        assert_eq!(app.columns[0].due, 0);
+        assert_eq!(app.columns[1].due, 1042 + (99 - 15) * 60);
+    }
+}

@@ -1,0 +1,118 @@
+# <img src="assets/icon.png" width="48" height="48" alt=""> LLM Status Monitor
+
+See how much of your Codex, Claude Code and Antigravity quotas remains without
+opening each terminal. Pick one, two or three clients. The monitor asks only the
+clients you select, using their existing sign-ins.
+
+**[Version 0.30](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.30)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
+
+## Columns
+
+Each client keeps its familiar convention. Codex and Antigravity show what is
+left. Claude shows how much you have used. A warning at the top always refers
+to the remaining quota.
+
+![Columns with three providers and a low session quota](docs/columns.png)
+
+## Terminal
+
+Click a column heading to focus on that provider. Select **All** to see every
+client in a scrolling terminal view. The bars here always show what remains.
+
+![Terminal view with separate weekly and five-hour limits for two Antigravity groups](docs/terminal.png)
+
+## Two-line view
+
+Minimize the window, press **M** or click **Compact**. Each value now shows
+the **remaining** percentage, including Claude. The arrow restores the full
+window. Each view remembers its position where the desktop supports it.
+
+![Compact view showing only the reported windows and remaining percentages](docs/compact.png)
+
+All screenshots use simulated CLI replies. The monitor leaves out unreported
+windows. A dash in the two-line view means no current reading. Zero means the
+reported allowance is exhausted.
+
+## Downloads
+
+| Platform | Setup | Portable |
+| --- | --- | --- |
+| Linux x86-64 | [Graphical installer](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-Setup-amd64.run) | [TAR.GZ](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-linux-x86_64.tar.gz) |
+| macOS 12+ · Apple silicon and Intel | [Universal setup](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-macOS-universal-Setup.zip) | [App ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-macOS-universal.zip) |
+| Windows 10 and 11 x64 | [Setup EXE](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-Setup-x64.exe) | [ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-Windows-x64.zip) |
+
+[SHA-256 checksums](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/SHA256SUMS)
+· [Linux Rust source archive](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-linux-source.tar.gz)
+
+## Using the monitor
+
+- On first launch, select clients under **Providers**. The system language
+  selects German or English, with English as the fallback. The app follows
+  the system light or dark appearance where available.
+- Set an interval of **5–99 minutes**. The default is **15 minutes**.
+  Double-click a reading, press **F5** or use **Refresh** for an immediate
+  check. Each completed check starts the next interval for that client.
+- **T** switches between columns and terminal. Resize the window, use the plus
+  and minus keys or drag the scale control. Click the scale to reset it.
+- Optional desktop notifications warn at **20%, 5% and 0% remaining**.
+  Warnings repeat on escalation or after recovery. Rapid use can exhaust a
+  quota between checks. Old readings are marked stale when a check fails.
+- With a system tray, closing the window keeps the monitor running. Use the
+  tray or menu bar to open it, refresh, change providers or quit completely.
+  Login startup runs in the background after the initial selection.
+- **About** shows the version, copyright and license.
+
+## How it works
+
+The app starts separate, noninteractive CLI processes in temporary directories.
+It never types into your running sessions. Quota readings stay in memory.
+The clients handle their own credentials, network traffic and logs. A missing
+client, expired login or changed response format can prevent a reading.
+
+| Client | Request |
+| --- | --- |
+| Codex | `codex app-server --stdio` and `account/rateLimits/read` |
+| Claude Code | `claude --safe-mode --no-session-persistence --tools "" --output-format json -p /usage` |
+| Antigravity | `agy usage --json` |
+
+Claude's parser expects English usage lines. Client-supplied names and
+descriptions keep their original language. The monitor does not infer a
+five-hour limit from a weekly one.
+
+## Build from source on Linux
+
+This repository contains the Linux monitor and its graphical installer.
+Windows and macOS are distributed as binaries only. Use a recent stable Rust
+toolchain, a C compiler and an OpenGL desktop. Linux supports X11, XWayland
+and native Wayland. A StatusNotifierItem host enables tray mode.
+
+```sh
+cargo build --release --locked
+cargo test --release --locked
+cargo clippy --release --locked --all-targets -- -D warnings
+./tools/build-linux.sh
+./start.sh
+```
+
+The build script writes the installer and portable archive to `release/`.
+For the published Linux compatibility target, use `./tools/build-linux.sh --portable`
+with cargo-zigbuild and Zig. The tests use isolated fixtures. Running
+`./start.sh --once --providers codex,claude,agy` queries real clients.
+Use `--choose` to open the picker and `--tray` to start in the background.
+
+## Contributors
+
+[**S.F. WaveboSF**](https://github.com/WaveboSF) designs and maintains LLM
+Status Monitor, tests the workflow on real desktops and decides what ships.
+[**OpenAI Codex**](https://github.com/codex) helps with Rust development,
+debugging, tests and documentation.
+
+> “I used to type `/usage` every five minutes. Now I check the fifteen-minute
+> countdown every thirty seconds. Think of all the typing I’ve saved.” ⏱️
+
+## License
+
+Copyright © 2026 S.F. WaveboSF. LLM Status Monitor is released under the
+[MIT License](LICENSE). Dependencies and fonts retain their own licenses.
+See the [Linux third-party notices](assets/NOTICE.txt) or the notices included
+with your download.
