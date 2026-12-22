@@ -1,9 +1,15 @@
 # <img src="assets/icon.png" width="48" height="48" alt=""> LLM Status Monitor
 
-See how much of your Codex, Claude Code and Antigravity quotas remains without
-opening each terminal. Pick one, two or three clients. The monitor asks only the
-clients you select, using their existing sign-ins. The selection has a hard
-limit of eight entries. Each client can report multiple quota windows.
+See at a glance which quota is running low, how much is left and when it
+resets. LLM Status Monitor brings Codex, Claude Code and Antigravity into
+one desktop window so you can plan your next task without typing `/usage`
+in each terminal.
+
+**Displaying the readings uses no model tokens.** The charts, countdowns
+and view changes run locally. Every 15 minutes by default, the monitor asks
+only your selected terminal clients for their latest quota readings. Set
+the interval to 5–99 minutes or double-click a reading to refresh now.
+The time beside each client shows when it last reported.
 
 **[Version 0.30](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.30)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
 
@@ -69,16 +75,24 @@ reported allowance is exhausted.
 
 ## How it works
 
+Refreshes use the clients’ quota commands. They can contact the provider
+over the network. The monitor never asks a model to generate an answer.
+In a check with Claude Code 2.1.353, `/usage` reported zero model turns
+and zero input and output tokens. Other client versions may behave differently.
+
 The app starts separate, noninteractive CLI processes in temporary directories.
 It never types into your running sessions. Quota readings stay in memory.
 The clients handle their own credentials, network traffic and logs. A missing
 client, expired login or changed response format can prevent a reading.
+Choose any of the three supported clients. Each can report multiple quota
+windows. The monitor rejects lists longer than eight entries before launching
+any client.
 
 | Client | Request |
 | --- | --- |
-| Codex | `codex app-server --stdio` and `account/rateLimits/read` |
-| Claude Code | `claude --safe-mode --no-session-persistence --tools "" --output-format json -p /usage` |
-| Antigravity | `agy usage --json` |
+| [Codex](https://developers.openai.com/codex/app-server/) | `codex app-server --stdio` and `account/rateLimits/read` |
+| [Claude Code](https://code.claude.com/docs/en/commands) | `claude --safe-mode --no-session-persistence --tools "" --output-format json -p /usage` |
+| [Antigravity](https://antigravity.google/docs/cli/commands/usage/) | `agy usage --json` |
 
 Claude's parser expects English usage lines. Client-supplied names and
 descriptions keep their original language. The monitor does not infer a
