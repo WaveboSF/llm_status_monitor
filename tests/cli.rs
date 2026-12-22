@@ -44,7 +44,12 @@ echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"use
         .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    for names in ["agy", "codex,claude", "codex,claude,agy"] {
+    for names in [
+        "agy",
+        "codex,claude",
+        "codex,claude,agy",
+        "agy,codex,claude",
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_llm-status-monitor"))
             .env("LC_ALL", "C")
             .env("HOME", dir.path())
@@ -61,6 +66,17 @@ echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"use
         expected.sort();
         assert_eq!(got, expected);
         let text = String::from_utf8(output.stdout).unwrap();
+        let titles = names.split(',').map(|name| match name {
+            "codex" => "Codex",
+            "claude" => "Claude Code",
+            "agy" => "Antigravity",
+            _ => unreachable!(),
+        });
+        assert!(
+            text.lines()
+                .map(|line| line.split(" | ").next().unwrap())
+                .eq(titles)
+        );
         assert_eq!(
             text.contains("12.50% left") || text.contains("12.50% übrig"),
             names.contains("agy")

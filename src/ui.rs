@@ -2,7 +2,7 @@ use crate::language::tr;
 use crate::{
     display::*,
     monitor::{Column, Settings, alarm_text},
-    quota::{ALL, Alert, Limit},
+    quota::{ALL, Alert, Limit, Provider},
 };
 use chrono::{Local, TimeZone};
 use eframe::egui::{
@@ -187,6 +187,124 @@ pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> efr
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Err(_) => {}
         }
+    }
+}
+
+fn provider_row(
+    c: &Canvas,
+    p: Provider,
+    y: f32,
+    selected: &[Provider],
+    hover: bool,
+    dragging: bool,
+) {
+    let draggable = selected.len() > 1 && selected.contains(&p);
+    let selected = selected.contains(&p);
+    let rect = c.rect(20., y, c.w - 40., 45.);
+    c.fill(
+        rect,
+        7.,
+        if dragging {
+            Color::from_rgb(57, 75, 120)
+        } else if hover {
+            Color::from_rgb(50, 56, 70)
+        } else {
+            PANEL
+        },
+    );
+    c.fill(
+        c.rect(34., y + 13., 19., 19.),
+        4.,
+        if selected { accent(p) } else { DIM },
+    );
+    if selected {
+        c.p.line_segment([c.at(38., y + 22.), c.at(42., y + 26.)], (2. * c.s, BG));
+        c.p.line_segment([c.at(42., y + 26.), c.at(49., y + 18.)], (2. * c.s, BG));
+    } else {
+        c.fill(c.rect(36., y + 15., 15., 15.), 3., BG);
+    }
+    c.text(68., y + 22., p.title(), 17., TEXT);
+    c.right(c.w - 63., y + 22., p.cli(), 14., DIM);
+
+    if draggable {
+        for x in [c.w - 43., c.w - 37.] {
+            for dy in [16., 22., 28.] {
+                c.p.circle_filled(c.at(x, y + dy), 1.6 * c.s, c.color(DIM));
+            }
+        }
+    }
+}
+
+fn provider_list(ui: &mut Ui, c: &Canvas, sources: &mut Vec<Provider>) {
+    const TOP: f32 = 82.;
+    const STEP: f32 = 51.;
+    let y = |i: usize| TOP + STEP * i as f32;
+    let mut rows = sources.clone();
+    rows.extend(ALL.into_iter().filter(|p| !sources.contains(p)));
+    let mut hover = None;
+    let mut floating = None;
+    for (i, &p) in rows.iter().enumerate() {
+        let draggable = i < sources.len() && sources.len() > 1;
+        let sense = if draggable {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        // Keep the grab attached to the provider when it changes rows.
+        let response = ui
+            .interact(
+                c.rect(20., y(i), c.w - 40., 45.),
+                ui.scope_id().with(("select", p.cli())),
+                sense,
+            )
+            .on_hover_cursor(if draggable {
+                egui::CursorIcon::Grab
+            } else {
+                egui::CursorIcon::PointingHand
+            });
+        if response.hovered() || response.has_focus() {
+            hover = Some(p);
+        }
+        if response.clicked() {
+            if i < sources.len() {
+                sources.remove(i);
+            } else if sources.len() < crate::monitor::MAX_PROVIDERS {
+                sources.push(p);
+            }
+            ui.ctx().request_repaint();
+            break;
+        }
+        if draggable
+            && (response.dragged() || response.drag_stopped())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let pointer_y = (pos.y - c.origin.y) / c.s;
+            let target = (((pointer_y - TOP) / STEP) as usize).min(sources.len() - 1);
+            if i != target {
+                sources.remove(i);
+                sources.insert(target, p);
+                rows[..sources.len()].copy_from_slice(sources);
+            }
+            if response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                floating = Some((p, (pointer_y - 22.).clamp(TOP, y(sources.len() - 1))));
+            }
+            break;
+        }
+    }
+    for (i, &p) in rows.iter().enumerate() {
+        if floating.is_some_and(|(grabbed, _)| grabbed == p) {
+            c.fill(
+                c.rect(20., y(i), c.w - 40., 45.),
+                7.,
+                Color::from_rgb(56, 62, 76),
+            );
+        } else {
+            provider_row(c, p, y(i), sources, hover == Some(p), false);
+        }
+    }
+    if let Some((p, top)) = floating {
+        provider_row(c, p, top, sources, false, true);
     }
 }
 
@@ -395,7 +513,12 @@ impl App {
     }
     fn select(&mut self, mut settings: Settings) {
         settings.positions = self.settings.positions;
-        if settings.sources != self.settings.sources {
+        if settings.sources.len() != self.settings.sources.len()
+            || settings
+                .sources
+                .iter()
+                .any(|p| !self.settings.sources.contains(p))
+        {
             settings.compact_width = None;
         }
 
@@ -489,10 +612,7 @@ impl App {
         c.text(
             22.,
             30.,
-            tr(
-                "Welche Anbieter möchtest du sehen?",
-                "Which providers do you want to see?",
-            ),
+            tr("Anbieter und Reihenfolge", "Providers and order"),
             22.,
             TEXT,
         );
@@ -500,50 +620,13 @@ impl App {
             22.,
             59.,
             tr(
-                "Nur ausgewählte Terminalprogramme werden aufgerufen.",
-                "Only the selected command-line clients will run.",
+                "Anklicken zum Auswählen, ziehen zum Sortieren.",
+                "Click to select. Drag selected providers to reorder.",
             ),
             14.,
             DIM,
         );
-        for (i, p) in ALL.into_iter().enumerate() {
-            let y = 82. + i as f32 * 51.;
-            let selected = draft.sources.contains(&p);
-            let rect = c.rect(20., y, c.w - 40., 45.);
-            let response = ui
-                .interact(rect, ui.scope_id().with(("select", i)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            c.fill(
-                rect,
-                7.,
-                if response.hovered() || response.has_focus() {
-                    Color::from_rgb(50, 56, 70)
-                } else {
-                    PANEL
-                },
-            );
-            c.fill(
-                c.rect(34., y + 13., 19., 19.),
-                4.,
-                if selected { accent(p) } else { DIM },
-            );
-            if selected {
-                c.p.line_segment([c.at(38., y + 22.), c.at(42., y + 26.)], (2. * c.s, BG));
-                c.p.line_segment([c.at(42., y + 26.), c.at(49., y + 18.)], (2. * c.s, BG));
-            } else {
-                c.fill(c.rect(36., y + 15., 15., 15.), 3., BG);
-            }
-            c.text(68., y + 22., p.title(), 17., TEXT);
-            c.right(c.w - 34., y + 22., p.cli(), 14., DIM);
-            if response.clicked() {
-                if selected {
-                    draft.sources.retain(|&s| s != p);
-                } else if draft.sources.len() < crate::monitor::MAX_PROVIDERS {
-                    draft.sources.push(p);
-                    draft.sources.sort_by_key(|s| *s as usize);
-                }
-            }
-        }
+        provider_list(ui, c, &mut draft.sources);
         let rect = c.rect(20., 239., c.w - 40., 34.);
         let toggle = ui
             .interact(rect, ui.scope_id().with("notify"), Sense::click())
@@ -1036,6 +1119,28 @@ impl eframe::App for &mut App {
 mod tests {
     use super::*;
     use crate::quota::Provider::*;
+    #[test]
+    fn applying_a_new_order_moves_readings_without_restarting_polling() {
+        let mut app = App::new(Settings::default(), false, false);
+        app.settings.compact_width = Some(820.);
+        app.focus = Some(2);
+        for (i, col) in app.columns.iter_mut().enumerate() {
+            col.due = 100 + i as i64;
+        }
+        let mut draft = app.settings.clone();
+        draft.sources = vec![Agy, Codex, Claude];
+        app.select(draft);
+        assert_eq!(app.settings.compact_width, Some(820.));
+        assert_eq!(app.focus, None);
+        assert_eq!(
+            app.columns
+                .iter()
+                .map(|c| (c.provider, c.due))
+                .collect::<Vec<_>>(),
+            vec![(Agy, 102), (Codex, 100), (Claude, 101)]
+        );
+    }
+
     #[test]
     fn picker_is_quiet_and_changes_preserve_existing_poll_deadlines() {
         let mut app = App::new(Settings::default(), true, false);

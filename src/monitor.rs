@@ -51,17 +51,14 @@ pub fn selection(names: &str) -> Option<Vec<Provider>> {
     if names.len() > MAX_PROVIDERS {
         return None;
     }
-    if names
-        .iter()
-        .any(|name| !ALL.iter().any(|p| p.cli() == *name))
-    {
-        return None;
+    let mut sources = Vec::new();
+    for name in names {
+        let provider = ALL.into_iter().find(|p| p.cli() == name)?;
+        if !sources.contains(&provider) {
+            sources.push(provider);
+        }
     }
-    Some(
-        ALL.into_iter()
-            .filter(|p| names.contains(&p.cli()))
-            .collect(),
-    )
+    Some(sources)
 }
 
 fn settings_path() -> io::Result<PathBuf> {
@@ -293,7 +290,12 @@ mod tests {
         assert_eq!(selection("agy").unwrap(), vec![Provider::Agy]);
         assert_eq!(
             selection("agy,claude,agy").unwrap(),
-            vec![Provider::Claude, Provider::Agy]
+            vec![Provider::Agy, Provider::Claude]
         );
+        assert_eq!(
+            selection(" claude, agy, codex ").unwrap(),
+            vec![Provider::Claude, Provider::Agy, Provider::Codex]
+        );
+        assert!(selection("agy,other,codex").is_none());
     }
 }

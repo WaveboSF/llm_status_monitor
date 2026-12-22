@@ -15,6 +15,11 @@ The time beside each client shows when it last reported.
 
 ## Columns
 
+Open **Providers**, drag a selected row up or down and click **Apply**.
+The first provider appears on the left in columns and compact mode, and
+at the top of **Terminal → All**. The monitor remembers your order after
+a restart. On first launch, click **Start monitor** to save your choices.
+
 Each client keeps its familiar convention. Codex and Antigravity show what is
 left. Claude shows how much you have used. A warning at the top always refers
 to the remaining quota.

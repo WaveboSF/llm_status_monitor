@@ -1,6 +1,8 @@
 # LLM Status Monitor 0.30
 
 - Select Codex, Claude Code and Antigravity independently.
+- Drag selected providers into your preferred order. Apply it to columns,
+  the terminal and the two-line view, and keep it across restarts.
 - Reject selections over eight entries before launching any client.
 - Switch between scalable columns and a scrolling terminal view.
 - Minimize to two rows of remaining quotas. Restore with the arrow or M.
