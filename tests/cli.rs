@@ -76,3 +76,45 @@ echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"use
         fs::remove_file(dir.path().join("calls")).unwrap();
     }
 }
+
+#[test]
+fn rejects_ninth_entry_before_any_client_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for cli in ["codex", "claude", "agy"] {
+        let path = bin.join(cli);
+        fs::write(
+            &path,
+            "#!/bin/sh\necho unexpected >> \"$HOME/calls\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let names = ["agy"; 9].join(",");
+    let config = dir.path().join("Library/Application Support");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_llm-status-monitor"));
+    command
+        .env("HOME", dir.path())
+        .env("PATH", &bin)
+        .env("XDG_CONFIG_HOME", &config)
+        .arg("--once");
+    let prefs = config.join("llm-status-monitor");
+    fs::create_dir_all(&prefs).unwrap();
+    fs::write(
+        prefs.join("settings.json"),
+        serde_json::json!({"providers":names}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(command.output().unwrap().status.code(), Some(2));
+    assert_eq!(
+        command
+            .args(["--providers", &names])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert!(!dir.path().join("calls").exists());
+}

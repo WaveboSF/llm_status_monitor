@@ -319,7 +319,11 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             eframe::run_native(
                 "LLM Status Monitor Setup",
                 opts,
-                Box::new(move |_| Ok(Box::new(setup))),
+                Box::new(move |cc| {
+                    crate::fonts::install(&cc.egui_ctx);
+                    platform::theme(&cc.egui_ctx);
+                    Ok(Box::new(setup))
+                }),
             )?;
         }
     }

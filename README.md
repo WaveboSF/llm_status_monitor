@@ -2,7 +2,8 @@
 
 See how much of your Codex, Claude Code and Antigravity quotas remains without
 opening each terminal. Pick one, two or three clients. The monitor asks only the
-clients you select, using their existing sign-ins.
+clients you select, using their existing sign-ins. The selection has a hard
+limit of eight entries. Each client can report multiple quota windows.
 
 **[Version 0.30](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.30)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
 
@@ -48,10 +49,14 @@ reported allowance is exhausted.
 
 - On first launch, select clients under **Providers**. The system language
   selects German or English, with English as the fallback. The app follows
-  the system light or dark appearance where available.
+  the system light or dark appearance where available. It uses the system
+  UI font and a local fixed-width font for readings and terminal text.
+  Run `--font-info` to check the resolved families. Built-in fallbacks cover
+  missing fonts and symbols.
 - Set an interval of **5–99 minutes**. The default is **15 minutes**.
   Double-click a reading, press **F5** or use **Refresh** for an immediate
   check. Each completed check starts the next interval for that client.
+  The footer shows the countdown beside your local date and time.
 - **T** switches between columns and terminal. Resize the window, use the plus
   and minus keys or drag the scale control. Click the scale to reset it.
 - Optional desktop notifications warn at **20%, 5% and 0% remaining**.
@@ -107,6 +112,8 @@ Status Monitor, tests the workflow on real desktops and decides what ships.
 [**OpenAI Codex**](https://github.com/codex) helps with Rust development,
 debugging, tests and documentation.
 
+Our toucan has been keeping an eye on the clock.
+
 > “I used to type `/usage` every five minutes. Now I check the fifteen-minute
 > countdown every thirty seconds. Think of all the typing I’ve saved.” ⏱️
 
@@ -116,3 +123,5 @@ Copyright © 2026 S.F. WaveboSF. LLM Status Monitor is released under the
 [MIT License](LICENSE). Dependencies and fonts retain their own licenses.
 See the [Linux third-party notices](assets/NOTICE.txt) or the notices included
 with your download.
+
+![About with the toucan photo, version, copyright and MIT license](docs/about.png)

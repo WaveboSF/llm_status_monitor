@@ -42,23 +42,27 @@ fn design(settings: &Settings, chooser: bool) -> Vec2 {
 }
 
 pub fn icon() -> egui::IconData {
-    let mut rgba = Vec::new();
-    for y in 0..64 {
-        for x in 0..64 {
-            let mut color = BG;
-            for (i, p) in ALL.into_iter().enumerate() {
-                if (11 + i * 16..21 + i * 16).contains(&x) && (32 - i * 10..51).contains(&y) {
-                    color = accent(p);
-                }
-            }
-            rgba.extend_from_slice(&color.to_array());
-        }
+    static ICON: std::sync::LazyLock<egui::IconData> = std::sync::LazyLock::new(|| {
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+            .expect("bundled icon")
+    });
+    ICON.clone()
+}
+
+fn about_photo(ctx: &Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("about-photo");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
     }
-    egui::IconData {
-        rgba,
-        width: 64,
-        height: 64,
-    }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/about-logo.png"))
+        .expect("bundled toucan photo");
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    let texture = ctx.load_texture("toucan", pixels, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    texture
 }
 
 fn native_options(app: &App) -> eframe::NativeOptions {
@@ -145,6 +149,7 @@ pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> efr
                 options,
                 Box::new(|cc| {
                     app.startup = Some(Instant::now());
+                    crate::fonts::install(&cc.egui_ctx);
                     crate::platform::theme(&cc.egui_ctx);
                     Ok(Box::new(&mut app))
                 }),
@@ -533,7 +538,7 @@ impl App {
             if response.clicked() {
                 if selected {
                     draft.sources.retain(|&s| s != p);
-                } else {
+                } else if draft.sources.len() < crate::monitor::MAX_PROVIDERS {
                     draft.sources.push(p);
                     draft.sources.sort_by_key(|s| *s as usize);
                 }
@@ -762,17 +767,23 @@ impl App {
     }
 
     fn about(&mut self, ui: &mut Ui, c: &Canvas) {
-        c.text(20., 32., "LLM Status Monitor", 25., TEXT);
+        c.p.image(
+            about_photo(ui.ctx()).id(),
+            c.rect(18., 15., 94., 94.),
+            egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+            Color::WHITE,
+        );
+        c.text(126., 32., "LLM Status Monitor", 22., TEXT);
         c.right(c.w - 20., 32., format!("v{}", crate::VERSION), 18., BLUE);
-        c.text(20., 74., "Copyright © 2026 S.F. WaveboSF", 18., TEXT);
+        c.text(126., 68., "Copyright © 2026 S.F. WaveboSF", 16., TEXT);
         c.text(
-            20.,
-            104.,
+            126.,
+            98.,
             tr(
                 "Veröffentlicht unter der MIT-Lizenz",
                 "Released under the MIT License",
             ),
-            16.,
+            15.,
             BLUE,
         );
         let rect = c.rect(18., 126., c.w - 36., 205.);
@@ -812,30 +823,43 @@ impl App {
             .min()
             .unwrap_or(now);
         let seconds = (next - now).max(0);
+        let narrow = c.w < 560.;
+        let font = if narrow { 12.5 } else { 14. };
         c.mono(
-            14.,
+            12.,
             y,
-            format!("Auto  {:02}:{:02}", seconds / 60, seconds % 60),
-            14.,
+            format!("Auto {:02}:{:02}", seconds / 60, seconds % 60),
+            font,
             DIM,
         );
-        if c.w > 670. {
-            c.text(
-                140.,
-                y,
+        if let Some(local) = Local.timestamp_opt(now, 0).single() {
+            let stamp = local.format(tr("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"));
+            c.mono(if narrow { 96. } else { 114. }, y, stamp, font, TEXT);
+        }
+        if c.w >= 700. {
+            let hints = if c.w >= 900. {
                 tr(
                     "F5   Abruf      T   Ansicht      M   Mini",
                     "F5   Refresh      T   View      M   Mini",
-                ),
-                14.,
-                DIM,
-            );
+                )
+            } else {
+                tr("F5   Abruf     T   Ansicht", "F5   Refresh     T   View")
+            };
+            c.text(280., y, hints, 13., DIM);
         }
         if c.button(
             ui,
             "compact",
-            c.rect(c.w - 279., c.h - 39., 80., 31.),
-            tr("Kompakt", "Compact"),
+            if narrow {
+                c.rect(c.w - 194., c.h - 39., 34., 31.)
+            } else {
+                c.rect(c.w - 279., c.h - 39., 80., 31.)
+            },
+            if narrow {
+                "M"
+            } else {
+                tr("Kompakt", "Compact")
+            },
             false,
         ) || ui.input(|i| i.key_pressed(Key::M))
         {
@@ -844,14 +868,22 @@ impl App {
         if c.button(
             ui,
             "about",
-            c.rect(c.w - 193., c.h - 39., 76., 31.),
+            if narrow {
+                c.rect(c.w - 155., c.h - 39., 56., 31.)
+            } else {
+                c.rect(c.w - 193., c.h - 39., 76., 31.)
+            },
             tr("Info", "About"),
             false,
         ) {
             self.about = true;
             self.reopen(ui.ctx());
         }
-        let r = c.rect(c.w - 110., c.h - 39., 98., 31.);
+        let r = if narrow {
+            c.rect(c.w - 94., c.h - 39., 82., 31.)
+        } else {
+            c.rect(c.w - 110., c.h - 39., 98., 31.)
+        };
         let scale = ui
             .interact(r, ui.scope_id().with("scale"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)

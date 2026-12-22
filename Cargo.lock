@@ -1383,6 +1383,7 @@ dependencies = [
  "nix",
  "regex",
  "serde_json",
+ "skrifa",
  "tempfile",
  "winit",
  "x11rb",

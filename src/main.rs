@@ -10,6 +10,7 @@ const VERSION: &str = concat!(
 
 mod cli;
 mod display;
+mod fonts;
 mod monitor;
 mod quota;
 mod ui;
@@ -24,13 +25,20 @@ fn main() -> ExitCode {
     let mut hidden = false;
     let mut args = std::env::args().skip(1);
     let saved = Settings::load();
-    let mut choose = saved.is_none();
+    let mut choose = saved.as_ref().is_none_or(|s| s.sources.is_empty());
     let mut settings = saved.unwrap_or_default();
     let mut once = false;
     let mut persist = true;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--tray" => hidden = true,
+            "--font-info" => {
+                return if fonts::info() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                };
+            }
             "-V" | "--version" => {
                 println!("LLM Status Monitor {VERSION}");
                 return ExitCode::SUCCESS;
@@ -38,7 +46,10 @@ fn main() -> ExitCode {
             "--once" => once = true,
             "--providers" => {
                 let Some(sources) = args.next().and_then(|s| selection(&s)) else {
-                    eprintln!("Specify one or more of codex,claude,agy");
+                    eprintln!(
+                        "Specify codex,claude,agy or a subset (at most {} entries)",
+                        monitor::MAX_PROVIDERS
+                    );
                     return ExitCode::from(2);
                 };
                 settings.sources = sources;
@@ -56,7 +67,7 @@ fn main() -> ExitCode {
             "--choose" => choose = true,
             "-h" | "--help" => {
                 println!(
-                    "llm-status-monitor [--providers codex,claude,agy] [--terminal] [--no-notify] [--choose] [--tray] [--once]"
+                    "llm-status-monitor [--providers codex,claude,agy] [--terminal] [--no-notify] [--choose] [--tray] [--once] [--font-info]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -67,6 +78,10 @@ fn main() -> ExitCode {
         }
     }
     if once {
+        if settings.sources.is_empty() {
+            eprintln!("Invalid saved provider list. Open the picker or specify --providers.");
+            return ExitCode::from(2);
+        }
         let workers = settings
             .sources
             .into_iter()

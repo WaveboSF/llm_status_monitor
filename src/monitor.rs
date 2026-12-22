@@ -6,6 +6,7 @@ use crate::{
 use eframe::egui;
 use std::{fs, io, path::PathBuf, sync::mpsc, thread};
 
+pub const MAX_PROVIDERS: usize = 8;
 pub const DEFAULT_MINUTES: i64 = 15;
 pub const MINUTES: std::ops::RangeInclusive<i64> = 5..=99;
 fn minutes(value: Option<i64>) -> i64 {
@@ -28,7 +29,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            sources: ALL.to_vec(),
+            sources: ALL.iter().take(MAX_PROVIDERS).copied().collect(),
             terminal: false,
             notify: true,
             minutes: DEFAULT_MINUTES,
@@ -40,7 +41,16 @@ impl Default for Settings {
 }
 
 pub fn selection(names: &str) -> Option<Vec<Provider>> {
-    let names = names.split(',').map(str::trim).collect::<Vec<_>>();
+    // Bound parsing as well as fan-out. Reject oversized lists without
+    // silently starting a subset of the requested clients.
+    let names = names
+        .split(',')
+        .take(MAX_PROVIDERS + 1)
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if names.len() > MAX_PROVIDERS {
+        return None;
+    }
     if names
         .iter()
         .any(|name| !ALL.iter().any(|p| p.cli() == *name))
@@ -64,7 +74,8 @@ impl Settings {
         let value: serde_json::Value =
             serde_json::from_slice(&fs::read(settings_path().ok()?).ok()?).ok()?;
         Some(Self {
-            sources: selection(value["providers"].as_str()?)?,
+            // An invalid saved list must never fall back to polling all clients.
+            sources: selection(value["providers"].as_str()?).unwrap_or_default(),
             terminal: value["terminal"].as_bool().unwrap_or(false),
             minutes: minutes(value["minutes"].as_i64()),
             notify: value["notifications"].as_bool().unwrap_or(true),
@@ -265,6 +276,14 @@ mod tests {
         assert!(col.error.is_none());
         assert_eq!(col.rows.len(), 1);
         assert_eq!(col.rows[0].window, "weekly");
+    }
+
+    #[test]
+    fn provider_limit_is_checked_before_deduplication() {
+        let eight = ["agy"; 8].join(",");
+        assert_eq!(selection(&eight), Some(vec![Provider::Agy]));
+        assert!(selection(&format!("{eight},codex")).is_none());
+        assert!(Settings::default().sources.len() <= MAX_PROVIDERS);
     }
 
     #[test]

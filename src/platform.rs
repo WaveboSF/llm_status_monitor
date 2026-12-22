@@ -340,6 +340,64 @@ pub fn theme(ctx: &eframe::egui::Context) {
     });
 }
 
+fn desktop_font(mono: bool) -> Option<String> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_uppercase();
+    if desktop.contains("KDE") {
+        let config = std::fs::read_to_string(config_dir()?.join("kdeglobals")).ok()?;
+        let key = if mono { "fixed=" } else { "font=" };
+        let section = config.split_once("[General]")?.1;
+        return section
+            .lines()
+            .take_while(|line| !line.starts_with('['))
+            .find_map(|line| line.strip_prefix(key))
+            .and_then(|v| v.split(',').next())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+    }
+    if desktop.contains("GNOME") {
+        let key = if mono {
+            "monospace-font-name"
+        } else {
+            "font-name"
+        };
+        let result = std::process::Command::new("/usr/bin/gsettings")
+            .args(["get", "org.gnome.desktop.interface", key])
+            .output()
+            .ok()?;
+        let value = String::from_utf8(result.stdout).ok()?;
+        return value
+            .trim()
+            .trim_matches('\'')
+            .rsplit_once(' ')
+            .map(|(family, _)| family.into());
+    }
+    None
+}
+
+pub fn font(mono: bool) -> Option<(Vec<u8>, u32)> {
+    let family =
+        desktop_font(mono).unwrap_or_else(|| if mono { "monospace" } else { "sans-serif" }.into());
+    let result = std::process::Command::new("/usr/bin/fc-match")
+        .args(["--format", "%{file}\n%{index}", "--", &family])
+        .output()
+        .ok()?;
+    if !result.status.success() {
+        return None;
+    }
+    let value = String::from_utf8(result.stdout).ok()?;
+    let (file, index) = value.split_once('\n')?;
+    let attrs = std::fs::metadata(file).ok()?;
+    if !attrs.is_file() || attrs.len() > 64 * 1024 * 1024 {
+        return None;
+    }
+    Some((
+        std::fs::read(file).ok()?,
+        index.trim().parse::<u32>().ok()? & 0xffff,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
