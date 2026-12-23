@@ -1,5 +1,9 @@
 # LLM Status Monitor 0.31
 
+- Drag the compact percentage to zoom, or click it to restore 100%.
+  Narrow strips fit more readings with smaller text and shorter labels.
+- Apply always-on-top after opening each window and handle Finder reopen
+  requests when the app is already in the menu bar.
 - Pick a color for each provider and the background in Settings → Appearance.
 - Adjust transparency and optionally keep the monitor above other windows.
 - Scale the two-line view independently from 50% to 160% with the slider or

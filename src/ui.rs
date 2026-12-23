@@ -83,11 +83,9 @@ fn native_options(app: &App) -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LLM Status Monitor")
             .with_transparent(!choose && settings.appearance.transparency > 0)
-            .with_window_level(if settings.appearance.on_top {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            })
+            // Transition after mapping. Early requests can be lost, while
+            // winit on Windows skips a level it thinks is already active.
+            .with_window_level(egui::WindowLevel::Normal)
             .with_app_id(
                 [
                     if settings.terminal {
@@ -149,7 +147,9 @@ pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> efr
     let mut visible = !hidden || choose || app.tray.is_none();
     loop {
         if visible {
+            app.level_pending = true;
             app.startup = None;
+            app.compact_drag = None;
             app.size = None;
             app.resizing = None;
             app.requested = None;
@@ -477,6 +477,8 @@ fn appearance_picker(ui: &mut Ui, c: &Canvas, draft: &mut Settings) {
 }
 
 struct App {
+    level_pending: bool,
+    compact_drag: Option<u16>,
     appearance_tab: bool,
     compact: bool,
     about: bool,
@@ -507,6 +509,8 @@ impl App {
             settings.sources.iter().copied().map(Column::new).collect()
         };
         Self {
+            level_pending: true,
+            compact_drag: None,
             appearance_tab: false,
             compact: false,
             about: false,
@@ -548,7 +552,23 @@ impl App {
             .filter(|pos| pos.iter().all(|n| n.is_finite() && n.abs() < 32000.))
             .map(egui::Pos2::from)
     }
+    fn mapped_level(&mut self, elapsed: Duration) -> Option<egui::WindowLevel> {
+        if !self.level_pending || elapsed < Duration::from_millis(150) {
+            return None;
+        }
+        self.level_pending = false;
+        Some(if self.settings.appearance.on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        })
+    }
     fn restore(&mut self, ctx: &Context) {
+        if let Some(start) = self.startup
+            && let Some(level) = self.mapped_level(start.elapsed())
+        {
+            ctx.send_viewport_cmd(View::WindowLevel(level));
+        }
         // Some window managers report the client origin but move the outer
         // frame. Compensate for the measured decoration offset once.
         if let Some((sent, target)) = self.placement {
@@ -626,13 +646,19 @@ impl App {
             self.settings.positions[slot] = pos;
             self.dirty = true;
         }
-        if slot == 1 {
+        if slot == 1 && self.compact_drag.is_none() {
             let width = ctx.input(|i| {
                 i.viewport().inner_rect.map(|r| {
                     (r.width() * 100. / self.settings.compact_percent as f32).clamp(220., 8192.)
                 })
             });
-            if width.is_some() && self.settings.compact_width != width {
+            if width.is_some()
+                && ctx.input(|i| {
+                    i.viewport()
+                        .inner_rect
+                        .is_some_and(|r| (r.width() - compact_size(&self.settings).x).abs() > 0.9)
+                })
+            {
                 self.settings.compact_width = width;
                 self.dirty = true;
             }
@@ -1269,28 +1295,53 @@ impl eframe::App for &mut App {
                     0
                 }
             });
-            if step != 0 {
-                let next = (self.settings.compact_percent as i32 + step).clamp(50, 160) as u16;
-                if next != self.settings.compact_percent {
-                    self.settings.compact_percent = next;
-                    self.store();
-                    self.reopen(ui.ctx());
-                    return;
-                }
-            }
-            if compact_view(
+            let (expand, handle) = compact_view(
                 ui,
                 &self.columns,
                 Local::now().timestamp(),
                 self.settings.appearance,
                 self.settings.compact_percent as f32 / 100.,
-            ) || ui.input(|i| i.key_pressed(Key::M) || i.key_pressed(Key::Escape))
-            {
+            );
+            let old = self.settings.compact_percent;
+            let mut next = old as i32 + step;
+            if handle.clicked() {
+                next = 100;
+            } else if handle.dragged() {
+                let start = *self.compact_drag.get_or_insert(old);
+                let width = compact_size(&self.settings).x * 100. / old as f32;
+                next = start as i32
+                    + (handle.total_drag_delta().unwrap_or_default().x * 100. / width).round()
+                        as i32;
+            }
+            if !handle.dragged() {
+                self.compact_drag = None;
+            }
+            let next = next.clamp(50, 160) as u16;
+            if next != old {
+                self.settings.compact_percent = next;
+                let size = compact_size(&self.settings);
+                let zoom = next as f32 / 100.;
+                let min = View::MinInnerSize(vec2(220. * zoom, size.y));
+                let max = View::MaxInnerSize(vec2(8192. * zoom, size.y));
+                // Relax the old bound before tightening the other one.
+                for cmd in if next > old { [max, min] } else { [min, max] } {
+                    ui.ctx().send_viewport_cmd(cmd);
+                }
+                ui.ctx().send_viewport_cmd(View::InnerSize(size));
+                self.requested = Some(Instant::now());
+                self.dirty = true;
+                ui.ctx().request_repaint();
+            }
+            if (next != old && !handle.dragged()) || handle.drag_stopped() {
+                self.store();
+            }
+            if expand || ui.input(|i| i.key_pressed(Key::M) || i.key_pressed(Key::Escape)) {
                 self.compact = false;
                 self.reopen(ui.ctx());
             } else if ui.input(|i| {
-                i.pointer
-                    .button_double_clicked(egui::PointerButton::Primary)
+                (!handle.hovered()
+                    && i.pointer
+                        .button_double_clicked(egui::PointerButton::Primary))
                     || i.key_pressed(Key::F5)
             }) {
                 self.refresh();
@@ -1364,7 +1415,14 @@ mod tests {
             app.compact = mini;
             let opts = native_options(&app).viewport;
             assert_eq!(opts.transparent, Some(true));
-            assert_eq!(opts.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+            assert_eq!(opts.window_level, Some(egui::WindowLevel::Normal));
+            app.level_pending = true;
+            assert_eq!(app.mapped_level(Duration::ZERO), None);
+            assert_eq!(
+                app.mapped_level(Duration::from_millis(200)),
+                Some(egui::WindowLevel::AlwaysOnTop)
+            );
+            assert_eq!(app.mapped_level(Duration::from_secs(2)), None);
             assert_eq!(
                 opts.inner_size,
                 Some(if mini {

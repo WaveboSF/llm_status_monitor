@@ -661,6 +661,23 @@ fn compact_value(row: &Limit, stale: bool) -> String {
     }
 }
 
+fn compact_cell(width: f32, count: usize) -> f32 {
+    // At 573 points eight readings still fit alongside zoom and restore.
+    ((width - 105.) / count.max(1) as f32).max(43.)
+}
+
+fn compact_title(title: &str, width: f32) -> String {
+    if width >= 85. {
+        return title.to_owned();
+    }
+    title
+        .replace("Agy Gemini", "Gem")
+        .replace("Agy C+G", "C+G")
+        .replace(" · ", " ")
+        .replace("Claude Sitzung", "Claude S.")
+        .replace("Claude Session", "Claude S.")
+}
+
 // One slot per reported window. Empty or stale readings must never look like zero.
 pub fn compact_view(
     ui: &mut Ui,
@@ -668,7 +685,7 @@ pub fn compact_view(
     now: i64,
     appearance: Appearance,
     s: f32,
-) -> bool {
+) -> (bool, egui::Response) {
     let area = ui.max_rect();
     let c = Canvas {
         appearance,
@@ -683,8 +700,8 @@ pub fn compact_view(
         .map(|col| col.rows.len().max(1))
         .sum::<usize>()
         .max(1);
-    let cell = ((c.w - 45.) / count as f32).max(85.);
-    let rect = c.rect(0., 0., c.w - 45., c.h);
+    let cell = compact_cell(c.w, count);
+    let rect = c.rect(0., 0., c.w - 105., c.h);
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     body.set_clip_rect(rect);
     egui::ScrollArea::horizontal()
@@ -731,29 +748,26 @@ pub fn compact_view(
                     };
                     let r = d.rect(3., 4., cell - 5., 52.);
                     d.panel(r, 5., PANEL);
-                    let width = d
-                        .p
-                        .layout_no_wrap(title.clone(), FontId::proportional(13. * s), Color::WHITE)
-                        .size()
-                        .x;
-                    let font = FontId::proportional(
-                        (13. * (cell - 12.) * s / width.max(1.)).clamp(10., 13.) * s,
-                    );
                     let painter = d.p.with_clip_rect(r.intersect(rect));
-                    painter.text(
-                        d.at(cell / 2., 17.),
-                        Align2::CENTER_CENTER,
-                        title,
-                        font,
-                        d.color(TEXT),
-                    );
-                    painter.text(
-                        d.at(cell / 2., 39.),
-                        Align2::CENTER_CENTER,
-                        number,
-                        FontId::monospace(18. * s),
-                        d.color(color),
-                    );
+                    let title = compact_title(&title, cell);
+                    let space = (r.width() - 3. * s).max(1.);
+                    for (text, y, mut font, ink) in [
+                        (title, 17., FontId::proportional(13. * s), TEXT),
+                        (number, 39., FontId::monospace(18. * s), color),
+                    ] {
+                        // Measure actual platform glyphs, including fractional percentages.
+                        let color = d.color(ink);
+                        let mut galley = painter.layout_no_wrap(text.clone(), font.clone(), color);
+                        for _ in 0..3 {
+                            if galley.size().x <= space {
+                                break;
+                            }
+                            font.size *= (space / galley.size().x) * 0.96;
+                            galley = painter.layout_no_wrap(text.clone(), font.clone(), color);
+                        }
+                        let pos = egui::pos2(r.center().x, d.at(0., y).y) - galley.size() * 0.5;
+                        painter.galley(pos, galley, color);
+                    }
                     row_ui
                         .interact(r, row_ui.scope_id().with((p.cli(), i)), Sense::hover())
                         .on_hover_text(tip);
@@ -762,6 +776,47 @@ pub fn compact_view(
             }
             row_ui.set_min_size(vec2(x * s, 55. * s));
         });
+    let zoom = c.rect(c.w - 102., 5., 56., 50.);
+    let handle = ui
+        .interact(
+            zoom,
+            ui.scope_id().with("compact-zoom"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text(tr(
+            "Ziehen zum Skalieren · Klick für 100 %",
+            "Drag to scale · Click for 100%",
+        ));
+    c.fill(zoom, 5., PANEL);
+    let ink = c.color(if handle.hovered() || handle.dragged() {
+        TEXT
+    } else {
+        BLUE
+    });
+    let mid = c.at(c.w - 74., 17.);
+    c.p.line_segment(
+        [mid - vec2(11., 0.) * s, mid + vec2(11., 0.) * s],
+        (1.7 * s, ink),
+    );
+    for dx in [-1., 1.] {
+        for dy in [-1., 1.] {
+            c.p.line_segment(
+                [
+                    mid + vec2(dx * 11., 0.) * s,
+                    mid + vec2(dx * 6., dy * 5.) * s,
+                ],
+                (1.7 * s, ink),
+            );
+        }
+    }
+    c.p.text(
+        c.at(c.w - 74., 39.),
+        Align2::CENTER_CENTER,
+        format!("{:.0}%", s * 100.),
+        FontId::proportional(14. * s),
+        ink,
+    );
     let r = c.rect(c.w - 42., 5., 38., 50.);
     let response = ui
         .interact(r, ui.scope_id().with("expand"), Sense::click())
@@ -786,12 +841,20 @@ pub fn compact_view(
             stroke,
         );
     }
-    response.clicked()
+    (response.clicked(), handle)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn narrow_strip_fits_eight_readings_and_both_controls() {
+        assert_eq!(compact_cell(573., 8) * 8. + 105., 573.);
+        assert_eq!(compact_title("Agy Gemini · 5h", 58.5), "Gem 5h");
+        assert_eq!(compact_title("Agy C+G · 5h", 58.5), "C+G 5h");
+        assert_eq!(compact_title("Agy Gemini · 5h", 110.), "Agy Gemini · 5h");
+    }
+
     #[test]
     fn palette_preserves_warning_colors_and_background_alpha() {
         let mut a = Appearance::default();

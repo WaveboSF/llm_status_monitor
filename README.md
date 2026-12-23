@@ -54,9 +54,10 @@ Warning colors still take priority when a quota runs low.
 - Set transparency from **0 to 90%**. Settings stay opaque for readability.
 - Enable **Always on top** to keep readings in view. Window stacking and
   transparency depend on your desktop and compositor.
-- Adjust **Compact size** from **50 to 160%** or press **+** and **−** in
-  the two-line view. Text, spacing and height scale together. The full
-  window keeps its own zoom level.
+- In the two-line view, drag the **↔ percentage** left or right to zoom
+  from **50 to 160%**. Click it for 100% or use **+** and **−**. Narrow
+  strips automatically shorten labels and fit the text to each cell.
+  Hover over a cell for its full label. The full window keeps its own zoom.
 
 ![Appearance settings with per-client colors and compact size](docs/appearance.png)
 
