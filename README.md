@@ -11,11 +11,11 @@ only your selected terminal clients for their latest quota readings. Set
 the interval to 5–99 minutes or double-click a reading to refresh now.
 The time beside each client shows when it last reported.
 
-**[Version 0.30](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.30)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
+**[Version 0.31](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.31)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
 
 ## Columns
 
-Open **Providers**, drag a selected row up or down and click **Apply**.
+Open **Settings → Providers**, drag a selected row up or down and click **Apply**.
 The first provider appears on the left in columns and compact mode, and
 at the top of **Terminal → All**. The monitor remembers your order after
 a restart. On first launch, click **Start monitor** to save your choices.
@@ -45,16 +45,31 @@ All screenshots use simulated CLI replies. The monitor leaves out unreported
 windows. A dash in the two-line view means no current reading. Zero means the
 reported allowance is exhausted.
 
+## Appearance
+
+Open **Settings → Appearance**. Choose an accent for each client and a
+background tint. The first circle in each row restores its default.
+Warning colors still take priority when a quota runs low.
+
+- Set transparency from **0 to 90%**. Settings stay opaque for readability.
+- Enable **Always on top** to keep readings in view. Window stacking and
+  transparency depend on your desktop and compositor.
+- Adjust **Compact size** from **50 to 160%** or press **+** and **−** in
+  the two-line view. Text, spacing and height scale together. The full
+  window keeps its own zoom level.
+
+![Appearance settings with per-client colors and compact size](docs/appearance.png)
+
 ## Downloads
 
 | Platform | Setup | Portable |
 | --- | --- | --- |
-| Linux x86-64 | [Graphical installer](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-Setup-amd64.run) | [TAR.GZ](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-linux-x86_64.tar.gz) |
-| macOS 12+ · Apple silicon and Intel | [Universal setup](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-macOS-universal-Setup.zip) | [App ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-macOS-universal.zip) |
-| Windows 10 and 11 x64 | [Setup EXE](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-Setup-x64.exe) | [ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-Windows-x64.zip) |
+| Linux x86-64 | [Graphical installer](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-Setup-amd64.run) | [TAR.GZ](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-linux-x86_64.tar.gz) |
+| macOS 12+ · Apple silicon and Intel | [Universal setup](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-macOS-universal-Setup.zip) | [App ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-macOS-universal.zip) |
+| Windows 10 and 11 x64 | [Setup EXE](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-Setup-x64.exe) | [ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-Windows-x64.zip) |
 
-[SHA-256 checksums](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/SHA256SUMS)
-· [Linux Rust source archive](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.30/LLM-Status-Monitor-0.30-linux-source.tar.gz)
+[SHA-256 checksums](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/SHA256SUMS)
+· [Linux Rust source archive](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-linux-source.tar.gz)
 
 ## Using the monitor
 

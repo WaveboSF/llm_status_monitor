@@ -1,6 +1,6 @@
 use crate::language::tr;
 use crate::{
-    monitor::{Column, alarm_text},
+    monitor::{Appearance, Column, alarm_text},
     quota::{Alert, Limit, Provider},
     ui::reset_label,
 };
@@ -19,9 +19,85 @@ pub const RED: Color = Color::from_rgb(255, 117, 111);
 pub const AMBER: Color = Color::from_rgb(255, 199, 98);
 pub const BLACK: Color = Color::from_rgb(5, 6, 11);
 
+// Dark and light variants keep accent text legible in either system theme.
+pub const PALETTE: [(Color, Color, &str, &str); 8] = [
+    (
+        Color::from_rgb(99, 226, 197),
+        Color::from_rgb(0, 104, 89),
+        "Mint",
+        "Mint",
+    ),
+    (
+        Color::from_rgb(112, 208, 255),
+        Color::from_rgb(0, 97, 145),
+        "Himmelblau",
+        "Sky",
+    ),
+    (
+        Color::from_rgb(143, 173, 255),
+        Color::from_rgb(36, 75, 177),
+        "Blau",
+        "Blue",
+    ),
+    (
+        Color::from_rgb(197, 162, 255),
+        Color::from_rgb(103, 60, 159),
+        "Violett",
+        "Violet",
+    ),
+    (
+        Color::from_rgb(255, 154, 207),
+        Color::from_rgb(163, 39, 103),
+        "Rosa",
+        "Pink",
+    ),
+    (
+        Color::from_rgb(255, 170, 123),
+        Color::from_rgb(152, 64, 15),
+        "Pfirsich",
+        "Peach",
+    ),
+    (
+        Color::from_rgb(243, 220, 114),
+        Color::from_rgb(116, 84, 0),
+        "Gold",
+        "Gold",
+    ),
+    (
+        Color::from_rgb(147, 232, 115),
+        Color::from_rgb(42, 105, 14),
+        "Grün",
+        "Green",
+    ),
+];
+
+impl Appearance {
+    pub fn accent(self, p: Provider, default: Color) -> Color {
+        match self.colors[p as usize] {
+            0 => default,
+            n => PALETTE[n - 1].0,
+        }
+    }
+
+    pub fn surface(self, base: Color, dark: bool, panel: bool) -> Color {
+        let mut color = themed(base, dark);
+        if self.background != 0 {
+            let tint = themed(PALETTE[self.background - 1].0, dark);
+            color = color.lerp_to_gamma(tint, if panel { 0.14 } else { 0.095 });
+        }
+        // Panel and clear layers compose to the requested transparency.
+        let t = self.transparency as f32 / 100.;
+        let pass = t.sqrt();
+        color.gamma_multiply(1. - pass)
+    }
+}
+
 pub fn themed(color: Color, dark: bool) -> Color {
     if dark {
         return color;
+    }
+    if let Some(entry) = PALETTE.iter().find(|entry| entry.0 == color) {
+        return entry.1;
     }
     match color {
         BG => Color::from_rgb(240, 244, 249),
@@ -85,6 +161,7 @@ fn countdown(seconds: i64) -> String {
 // Keep geometry, text, controls and hit testing in the same logical coordinates.
 #[derive(Clone)]
 pub struct Canvas {
+    pub appearance: Appearance,
     pub p: Painter,
     pub origin: Pos2,
     pub s: f32,
@@ -102,6 +179,12 @@ impl Canvas {
     }
     pub fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(self.at(x, y), vec2(w, h) * self.s)
+    }
+    pub fn panel(&self, rect: Rect, radius: f32, color: Color) {
+        let bg = self
+            .appearance
+            .surface(color, self.p.ctx().theme() == egui::Theme::Dark, true);
+        self.p.rect_filled(rect, radius * self.s, bg);
     }
     pub fn fill(&self, rect: Rect, r: f32, c: Color) {
         self.p.rect_filled(rect, r * self.s, self.color(c));
@@ -192,11 +275,12 @@ impl Canvas {
 pub fn scrolled(
     ui: &mut Ui,
     area: Rect,
-    s: f32,
+    parent: &Canvas,
     key: &str,
     keyboard: bool,
     paint: impl FnOnce(&Canvas) -> f32,
 ) {
+    let s = parent.s;
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(area));
     child.set_clip_rect(area.intersect(ui.clip_rect()));
     let mut scroll = egui::ScrollArea::vertical()
@@ -225,6 +309,7 @@ pub fn scrolled(
     }
     let result = scroll.show(&mut child, |inside| {
         let canvas = Canvas {
+            appearance: parent.appearance,
             p: inside.painter().clone(),
             origin: inside.max_rect().min,
             s,
@@ -279,14 +364,14 @@ pub fn columns(ui: &mut Ui, canvas: &Canvas, cols: &[Column], now: i64) -> Optio
             Provider::Agy => BLACK,
         };
         let rect = canvas.rect(x, 57., w, canvas.h - 103.);
-        canvas.fill(rect, 10., bg);
+        canvas.panel(rect, 10., bg);
         let c = Canvas {
             origin: rect.min,
             w,
             h: rect.height() / canvas.s,
             ..canvas.clone()
         };
-        let accent = accent(p);
+        let accent = c.appearance.accent(p, accent(p));
         c.fill(c.rect(16., 13., 30., 30.), 7., accent.gamma_multiply(0.16));
         match p {
             Provider::Codex => c.mono(21., 27., ">_", 16., accent),
@@ -294,7 +379,7 @@ pub fn columns(ui: &mut Ui, canvas: &Canvas, cols: &[Column], now: i64) -> Optio
                 for i in 0..12 {
                     let v = Vec2::angled(i as f32 * std::f32::consts::TAU / 12.) * c.s;
                     let pos = c.at(31., 28.);
-                    c.p.line_segment([pos + v * 1.5, pos + v * 10.], (2.3 * c.s, accent));
+                    c.p.line_segment([pos + v * 1.5, pos + v * 10.], (2.3 * c.s, c.color(accent)));
                 }
             }
             Provider::Agy => {
@@ -311,7 +396,7 @@ pub fn columns(ui: &mut Ui, canvas: &Canvas, cols: &[Column], now: i64) -> Optio
                 }
             }
         }
-        c.text(57., 27., p.title(), 19., TEXT);
+        c.text(57., 27., p.title(), 19., c.appearance.accent(p, TEXT));
         c.right(
             w - 16.,
             28.,
@@ -339,7 +424,7 @@ pub fn columns(ui: &mut Ui, canvas: &Canvas, cols: &[Column], now: i64) -> Optio
         scrolled(
             ui,
             c.rect(0., 58., w, c.h - 64.),
-            c.s,
+            &c,
             p.cli(),
             false,
             |body| column_body(body, col, now),
@@ -375,10 +460,13 @@ fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
     let mut group = "";
     for row in &col.rows {
         let expired = row.reset.is_some_and(|t| t <= now);
-        let normal = match p {
-            Provider::Claude => Color::from_rgb(174, 157, 254),
-            _ => accent(p),
-        };
+        let normal = c.appearance.accent(
+            p,
+            match p {
+                Provider::Claude => Color::from_rgb(174, 157, 254),
+                _ => accent(p),
+            },
+        );
         let color = if col.error.is_some() || expired {
             DIM
         } else {
@@ -394,7 +482,7 @@ fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
                 y,
                 &crate::language::window(group).to_uppercase(),
                 13.,
-                accent(p),
+                c.appearance.accent(p, accent(p)),
             ) + 7.;
         }
         let remaining = row.remaining as f32 / 100.;
@@ -458,7 +546,7 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
                 tr("Modelle & Kontingente", "Models & Quota")
             ),
             18.,
-            TEXT,
+            c.appearance.accent(p, TEXT),
         );
         c.right(
             c.w - 20.,
@@ -516,7 +604,7 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
             let color = if col.error.is_some() || row.reset.is_some_and(|t| t <= now) {
                 DIM
             } else {
-                level_color(row.alert(), GREEN)
+                level_color(row.alert(), c.appearance.accent(p, GREEN))
             };
             c.mono(46., y + 31., "[", 18., TEXT);
             c.meter(
@@ -574,14 +662,21 @@ fn compact_value(row: &Limit, stale: bool) -> String {
 }
 
 // One slot per reported window. Empty or stale readings must never look like zero.
-pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
+pub fn compact_view(
+    ui: &mut Ui,
+    columns: &[Column],
+    now: i64,
+    appearance: Appearance,
+    s: f32,
+) -> bool {
     let area = ui.max_rect();
     let c = Canvas {
+        appearance,
         p: ui.painter().clone(),
         origin: area.min,
-        w: area.width(),
-        h: area.height(),
-        s: 1.,
+        w: area.width() / s,
+        h: area.height() / s,
+        s,
     };
     let count = columns
         .iter()
@@ -600,7 +695,7 @@ pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
             for col in columns {
                 for i in 0..col.rows.len().max(1) {
                     let d = Canvas {
-                        origin: origin + vec2(x, 0.),
+                        origin: origin + vec2(x * s, 0.),
                         p: row_ui.painter().clone(),
                         ..c.clone()
                     };
@@ -613,7 +708,7 @@ pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
                             if stale {
                                 DIM
                             } else {
-                                level_color(row.alert(), accent(p))
+                                level_color(row.alert(), appearance.accent(p, accent(p)))
                             },
                             format!(
                                 "{} · {}\n{}",
@@ -635,13 +730,15 @@ pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
                         )
                     };
                     let r = d.rect(3., 4., cell - 5., 52.);
-                    d.fill(r, 5., PANEL);
-                    let width =
-                        d.p.layout_no_wrap(title.clone(), FontId::proportional(13.), Color::WHITE)
-                            .size()
-                            .x;
-                    let font =
-                        FontId::proportional((13. * (cell - 12.) / width.max(1.)).clamp(10., 13.));
+                    d.panel(r, 5., PANEL);
+                    let width = d
+                        .p
+                        .layout_no_wrap(title.clone(), FontId::proportional(13. * s), Color::WHITE)
+                        .size()
+                        .x;
+                    let font = FontId::proportional(
+                        (13. * (cell - 12.) * s / width.max(1.)).clamp(10., 13.) * s,
+                    );
                     let painter = d.p.with_clip_rect(r.intersect(rect));
                     painter.text(
                         d.at(cell / 2., 17.),
@@ -654,7 +751,7 @@ pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
                         d.at(cell / 2., 39.),
                         Align2::CENTER_CENTER,
                         number,
-                        FontId::monospace(18.),
+                        FontId::monospace(18. * s),
                         d.color(color),
                     );
                     row_ui
@@ -663,22 +760,31 @@ pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
                     x += cell;
                 }
             }
-            row_ui.set_min_size(vec2(x, 55.));
+            row_ui.set_min_size(vec2(x * s, 55. * s));
         });
     let r = c.rect(c.w - 42., 5., 38., 50.);
     let response = ui
         .interact(r, ui.scope_id().with("expand"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tr("Vollansicht", "Restore window"));
+        .on_hover_text(tr(
+            "Vollansicht · + / − für die Größe",
+            "Restore window · + / − to resize",
+        ));
     c.fill(r, 5., PANEL);
     let center = r.center();
-    let stroke = (1.8, c.color(if response.hovered() { BLUE } else { TEXT }));
+    let stroke = (
+        1.8 * s,
+        c.color(if response.hovered() { BLUE } else { TEXT }),
+    );
     for (a, b) in [
         ((-7., 6.), (7., -6.)),
         ((-3., -6.), (7., -6.)),
         ((7., -6.), (7., 4.)),
     ] {
-        c.p.line_segment([center + vec2(a.0, a.1), center + vec2(b.0, b.1)], stroke);
+        c.p.line_segment(
+            [center + vec2(a.0, a.1) * s, center + vec2(b.0, b.1) * s],
+            stroke,
+        );
     }
     response.clicked()
 }
@@ -686,6 +792,23 @@ pub fn compact_view(ui: &mut Ui, columns: &[Column], now: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn palette_preserves_warning_colors_and_background_alpha() {
+        let mut a = Appearance::default();
+        for dark in [false, true] {
+            assert_eq!(a.surface(BG, dark, false), themed(BG, dark));
+        }
+        a.colors[Provider::Agy as usize] = 2;
+        a.transparency = 35;
+        a.background = 3;
+        let tint = a.accent(Provider::Agy, GREEN);
+        assert_ne!(themed(tint, true), themed(tint, false));
+        assert_eq!(level_color(Alert::Low, tint), AMBER);
+        assert_eq!(level_color(Alert::Empty, tint), RED);
+        let alpha = |panel| a.surface(BG, true, panel).a() as f32 / 255.;
+        assert!(((1. - alpha(false)) * (1. - alpha(true)) - 0.35).abs() < 0.01);
+    }
+
     #[test]
     fn compact_shows_left_including_claude_and_hides_stale_readings() {
         let mut row = Limit {

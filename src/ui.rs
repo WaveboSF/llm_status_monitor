@@ -1,7 +1,7 @@
 use crate::language::tr;
 use crate::{
     display::*,
-    monitor::{Column, Settings, alarm_text},
+    monitor::{Appearance, Column, Settings, alarm_text},
     quota::{ALL, Alert, Limit, Provider},
 };
 use chrono::{Local, TimeZone};
@@ -65,6 +65,13 @@ fn about_photo(ctx: &Context) -> egui::TextureHandle {
     texture
 }
 
+fn compact_size(settings: &Settings) -> Vec2 {
+    let width = settings
+        .compact_width
+        .unwrap_or(320. * settings.sources.len() as f32 + 54.);
+    (vec2(width, 62.) * (settings.compact_percent as f32 / 100.)).round()
+}
+
 fn native_options(app: &App) -> eframe::NativeOptions {
     let settings = &app.settings;
     let choose = app.dialog();
@@ -75,6 +82,12 @@ fn native_options(app: &App) -> eframe::NativeOptions {
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
             .with_title("LLM Status Monitor")
+            .with_transparent(!choose && settings.appearance.transparency > 0)
+            .with_window_level(if settings.appearance.on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            })
             .with_app_id(
                 [
                     if settings.terminal {
@@ -99,14 +112,13 @@ fn native_options(app: &App) -> eframe::NativeOptions {
         ..Default::default()
     };
     if app.compact && !choose {
-        let w = settings
-            .compact_width
-            .unwrap_or(320. * settings.sources.len() as f32 + 54.);
+        let size = compact_size(settings);
+        let zoom = settings.compact_percent as f32 / 100.;
         options.viewport = options
             .viewport
-            .with_inner_size([w, 62.])
-            .with_min_inner_size([220., 62.])
-            .with_max_inner_size([8192., 62.]);
+            .with_inner_size(size)
+            .with_min_inner_size([220. * zoom, size.y])
+            .with_max_inner_size([8192. * zoom, size.y]);
     }
     if let Some(position) = app.position() {
         options.viewport = options.viewport.with_position(position);
@@ -215,7 +227,11 @@ fn provider_row(
     c.fill(
         c.rect(34., y + 13., 19., 19.),
         4.,
-        if selected { accent(p) } else { DIM },
+        if selected {
+            c.appearance.accent(p, accent(p))
+        } else {
+            DIM
+        },
     );
     if selected {
         c.p.line_segment([c.at(38., y + 22.), c.at(42., y + 26.)], (2. * c.s, BG));
@@ -308,7 +324,160 @@ fn provider_list(ui: &mut Ui, c: &Canvas, sources: &mut Vec<Provider>) {
     }
 }
 
+fn appearance_picker(ui: &mut Ui, c: &Canvas, draft: &mut Settings) {
+    let a = &mut draft.appearance;
+    c.text(
+        22.,
+        64.,
+        tr(
+            "Farben · der erste Kreis stellt den Standard wieder her",
+            "Colors · the first circle restores the default",
+        ),
+        14.,
+        DIM,
+    );
+    for row in 0..=ALL.len() {
+        let y = 95. + row as f32 * 36.;
+        let (label, choice) = match ALL.get(row) {
+            Some(&p) => (p.title(), &mut a.colors[p as usize]),
+            None => (tr("Hintergrund", "Background"), &mut a.background),
+        };
+        c.text(22., y, label, 15., TEXT);
+        for n in 0..=PALETTE.len() {
+            let x = 154. + n as f32 * 34.;
+            let pos = c.at(x, y);
+            let (col, tip) = if n == 0 {
+                (PANEL, tr("Standard", "Default"))
+            } else {
+                let (dark, _, de, en) = PALETTE[n - 1];
+                (dark, tr(de, en))
+            };
+            let r = ui
+                .interact(
+                    c.rect(x - 16., y - 16., 32., 32.),
+                    ui.scope_id().with(("color", row, n)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            if r.clicked() {
+                *choice = n;
+            }
+            c.p.circle_filled(pos, 10. * c.s, c.color(col));
+            if n == 0 {
+                c.p.line_segment(
+                    [c.at(x - 5., y + 5.), c.at(x + 5., y - 5.)],
+                    (1.7 * c.s, c.color(DIM)),
+                );
+            }
+            if *choice == n || r.hovered() || r.has_focus() {
+                c.p.circle_stroke(
+                    pos,
+                    13. * c.s,
+                    (1.8 * c.s, c.color(if *choice == n { TEXT } else { DIM })),
+                );
+            }
+        }
+    }
+    for (i, (label, mut val, lo, hi)) in [
+        (
+            tr("Transparenz", "Transparency"),
+            a.transparency as u16,
+            0,
+            Appearance::MAX_TRANSPARENCY as u16,
+        ),
+        (
+            tr("Kompaktgröße", "Compact size"),
+            draft.compact_percent,
+            50,
+            160,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 239. + i as f32 * 35.;
+        c.text(22., y, label, 15., TEXT);
+        let slider = ui
+            .interact(
+                c.rect(146., y - 15., 232., 30.),
+                ui.scope_id().with(("appearance-slider", i)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        let span = (hi - lo) as f32;
+        if (slider.clicked() || slider.dragged() || slider.drag_stopped())
+            && let Some(pos) = slider.interact_pointer_pos()
+        {
+            let ratio = ((pos.x - c.at(156., y).x) / (208. * c.s)).clamp(0., 1.);
+            val = lo + (ratio * span).round() as u16;
+        }
+        if slider.has_focus() {
+            let delta = ui.input(|k| {
+                k.key_pressed(Key::ArrowRight) as i32 - k.key_pressed(Key::ArrowLeft) as i32
+            });
+            val = (val as i32 + delta).clamp(lo as i32, hi as i32) as u16;
+        }
+        let length = 208. * (val - lo) as f32 / span;
+        c.fill(
+            c.rect(150., y - 4., 220., 8.),
+            4.,
+            Color::from_rgb(61, 65, 75),
+        );
+        c.fill(c.rect(150., y - 4., length + 6., 8.), 4., BLUE);
+        let center = c.at(156. + length, y);
+        c.p.circle_filled(
+            center,
+            7. * c.s,
+            c.color(if slider.hovered() || slider.has_focus() {
+                BLUE
+            } else {
+                TEXT
+            }),
+        );
+        c.p.circle_stroke(center, 7. * c.s, (c.s, c.color(BG)));
+        c.right(435., y, format!("{val} %"), 14., TEXT);
+        if i == 0 {
+            a.transparency = val as u8;
+        } else {
+            draft.compact_percent = val;
+        }
+    }
+    let toggle = ui
+        .interact(
+            c.rect(20., 292., 420., 36.),
+            ui.scope_id().with("on-top"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if toggle.clicked() {
+        a.on_top = !a.on_top;
+    }
+    c.fill(
+        c.rect(22., 301., 32., 18.),
+        9.,
+        if a.on_top { BLUE } else { DIM },
+    );
+    c.fill(
+        c.rect(if a.on_top { 38. } else { 24. }, 303., 14., 14.),
+        7.,
+        BG,
+    );
+    c.text(
+        66.,
+        310.,
+        tr("Immer im Vordergrund", "Always on top"),
+        15.,
+        if toggle.hovered() || toggle.has_focus() {
+            BLUE
+        } else {
+            TEXT
+        },
+    );
+}
+
 struct App {
+    appearance_tab: bool,
     compact: bool,
     about: bool,
     reopen: bool,
@@ -338,6 +507,7 @@ impl App {
             settings.sources.iter().copied().map(Column::new).collect()
         };
         Self {
+            appearance_tab: false,
             compact: false,
             about: false,
             reopen: false,
@@ -413,12 +583,7 @@ impl App {
         self.startup = None;
         let mut size = design(&self.settings, self.dialog());
         if self.compact {
-            size = vec2(
-                self.settings
-                    .compact_width
-                    .unwrap_or(320. * self.settings.sources.len() as f32 + 54.),
-                62.,
-            );
+            size = compact_size(&self.settings);
         } else if !self.dialog() {
             size *= self.settings.scale;
         }
@@ -462,7 +627,11 @@ impl App {
             self.dirty = true;
         }
         if slot == 1 {
-            let width = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()));
+            let width = ctx.input(|i| {
+                i.viewport().inner_rect.map(|r| {
+                    (r.width() * 100. / self.settings.compact_percent as f32).clamp(220., 8192.)
+                })
+            });
             if width.is_some() && self.settings.compact_width != width {
                 self.settings.compact_width = width;
                 self.dirty = true;
@@ -600,6 +769,7 @@ impl App {
         }
         let s = (size / base).min_elem();
         Canvas {
+            appearance: self.draft.as_ref().unwrap_or(&self.settings).appearance,
             origin: area.center() - base * s / 2.,
             p: ui.painter().clone(),
             w: base.x,
@@ -609,88 +779,116 @@ impl App {
     }
     fn picker(&mut self, ui: &mut Ui, c: &Canvas) {
         let draft = self.draft.as_mut().unwrap();
-        c.text(
-            22.,
-            30.,
-            tr("Anbieter und Reihenfolge", "Providers and order"),
-            22.,
-            TEXT,
-        );
-        c.text(
-            22.,
-            59.,
-            tr(
-                "Anklicken zum Auswählen, ziehen zum Sortieren.",
-                "Click to select. Drag selected providers to reorder.",
-            ),
-            14.,
-            DIM,
-        );
-        provider_list(ui, c, &mut draft.sources);
-        let rect = c.rect(20., 239., c.w - 40., 34.);
-        let toggle = ui
-            .interact(rect, ui.scope_id().with("notify"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        c.fill(
-            c.rect(22., 247., 32., 18.),
-            9.,
-            if draft.notify { BLUE } else { DIM },
-        );
-        c.fill(
-            c.rect(if draft.notify { 38. } else { 24. }, 249., 14., 14.),
-            7.,
-            BG,
-        );
-        c.text(
-            66.,
-            256.,
-            tr(
-                "Desktop-Hinweis bei 20 %, 5 % und 0 % Rest",
-                "Notify me at 20%, 5% and 0% remaining",
-            ),
-            15.,
-            if toggle.hovered() || toggle.has_focus() {
-                BLUE
-            } else {
-                TEXT
-            },
-        );
-        if toggle.clicked() {
-            draft.notify = !draft.notify;
+        if c.button(
+            ui,
+            "providers-tab",
+            c.rect(20., 12., 205., 34.),
+            tr("Anbieter", "Providers"),
+            !self.appearance_tab,
+        ) {
+            self.appearance_tab = false;
         }
-        c.text(
-            22.,
-            302.,
-            tr("Aktualisieren alle", "Refresh every"),
-            15.,
-            TEXT,
-        );
-        if c.button(ui, "slower", c.rect(170., 285., 34., 34.), "−", false) {
-            draft.minutes = (draft.minutes - 1).max(*crate::monitor::MINUTES.start());
+        if c.button(
+            ui,
+            "appearance-tab",
+            c.rect(231., 12., 209., 34.),
+            tr("Darstellung", "Appearance"),
+            self.appearance_tab,
+        ) {
+            self.appearance_tab = true;
         }
-        ui.put(
-            c.rect(210., 285., 56., 34.),
-            egui::DragValue::new(&mut draft.minutes)
-                .range(crate::monitor::MINUTES)
-                .speed(0.25),
-        );
-        if c.button(ui, "faster", c.rect(272., 285., 34., 34.), "+", false) {
-            draft.minutes = (draft.minutes + 1).min(*crate::monitor::MINUTES.end());
+        if self.appearance_tab {
+            appearance_picker(ui, c, draft);
+        } else {
+            c.text(
+                22.,
+                59.,
+                tr(
+                    "Anklicken zum Auswählen, ziehen zum Sortieren.",
+                    "Click to select. Drag selected providers to reorder.",
+                ),
+                14.,
+                DIM,
+            );
+            provider_list(ui, c, &mut draft.sources);
+            let rect = c.rect(20., 239., c.w - 40., 34.);
+            let toggle = ui
+                .interact(rect, ui.scope_id().with("notify"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            c.fill(
+                c.rect(22., 247., 32., 18.),
+                9.,
+                if draft.notify { BLUE } else { DIM },
+            );
+            c.fill(
+                c.rect(if draft.notify { 38. } else { 24. }, 249., 14., 14.),
+                7.,
+                BG,
+            );
+            c.text(
+                66.,
+                256.,
+                tr(
+                    "Desktop-Hinweis bei 20 %, 5 % und 0 % Rest",
+                    "Notify me at 20%, 5% and 0% remaining",
+                ),
+                15.,
+                if toggle.hovered() || toggle.has_focus() {
+                    BLUE
+                } else {
+                    TEXT
+                },
+            );
+            if toggle.clicked() {
+                draft.notify = !draft.notify;
+            }
+            c.text(
+                22.,
+                302.,
+                tr("Aktualisieren alle", "Refresh every"),
+                15.,
+                TEXT,
+            );
+            if c.button(ui, "slower", c.rect(170., 285., 34., 34.), "−", false) {
+                draft.minutes = (draft.minutes - 1).max(*crate::monitor::MINUTES.start());
+            }
+            ui.put(
+                c.rect(210., 285., 56., 34.),
+                egui::DragValue::new(&mut draft.minutes)
+                    .range(crate::monitor::MINUTES)
+                    .speed(0.25),
+            );
+            if c.button(ui, "faster", c.rect(272., 285., 34., 34.), "+", false) {
+                draft.minutes = (draft.minutes + 1).min(*crate::monitor::MINUTES.end());
+            }
+            c.text(316., 302., tr("Min. (5–99)", "min (5–99)"), 15., DIM);
         }
-        c.text(316., 302., tr("Min. (5–99)", "min (5–99)"), 15., DIM);
         let n = draft.sources.len();
-        c.text(
-            22.,
-            362.,
-            match n {
-                0 => tr("Bitte auswählen", "Select a client"),
-                1 => tr("1 Spalte", "1 column"),
-                2 => tr("2 Spalten", "2 columns"),
-                _ => tr("3 Spalten", "3 columns"),
-            },
-            15.,
-            if n == 0 { AMBER } else { DIM },
-        );
+        if self.appearance_tab && n > 0 {
+            if c.button(
+                ui,
+                "defaults",
+                c.rect(20., 342., 138., 40.),
+                tr("Zurücksetzen", "Reset appearance"),
+                false,
+            ) {
+                draft.appearance = Appearance::default();
+                draft.compact_percent = 100;
+            }
+        } else {
+            c.text(
+                22.,
+                362.,
+                match n {
+                    0 => tr("Bitte auswählen", "Select a client"),
+                    1 => tr("1 Spalte", "1 column"),
+                    2 => tr("2 Spalten", "2 columns"),
+                    _ => tr("3 Spalten", "3 columns"),
+                },
+                15.,
+                if n == 0 { AMBER } else { DIM },
+            );
+        }
         let first = self.columns.is_empty();
         let cancel = !first
             && (c.button(
@@ -746,9 +944,10 @@ impl App {
             ui,
             "choose",
             c.rect(c.w - 223., 11., 97., 34.),
-            tr("Anbieter …", "Providers …"),
+            tr("Optionen", "Settings"),
             false,
         ) {
+            self.appearance_tab = false;
             self.draft = Some(self.settings.clone());
             self.reopen(ui.ctx());
             return true;
@@ -842,9 +1041,9 @@ impl App {
         }
         let y = if self.columns.len() > 1 { 94. } else { 56. };
         let rect = c.rect(12., y, c.w - 24., c.h - y - 46.);
-        c.fill(rect, 5., BLACK);
+        c.panel(rect, 5., BLACK);
         let key = format!("terminal-{:?}-{}", self.focus, self.columns.len());
-        scrolled(ui, rect, c.s, &key, true, |body| {
+        scrolled(ui, rect, c, &key, true, |body| {
             terminal(body, &self.columns, self.focus, now)
         });
     }
@@ -871,7 +1070,7 @@ impl App {
         );
         let rect = c.rect(18., 126., c.w - 36., 205.);
         c.fill(rect, 6., PANEL);
-        scrolled(ui, rect, c.s, "license", true, |body| {
+        scrolled(ui, rect, c, "license", true, |body| {
             22. + body.wrapped(
                 12.,
                 10.,
@@ -1010,7 +1209,14 @@ impl App {
 
 impl eframe::App for &mut App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        themed(BG, visuals.dark_mode).to_normalized_gamma_f32()
+        if self.dialog() {
+            themed(BG, visuals.dark_mode)
+        } else {
+            self.settings
+                .appearance
+                .surface(BG, visuals.dark_mode, false)
+        }
+        .to_normalized_gamma_f32()
     }
 
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -1026,6 +1232,7 @@ impl eframe::App for &mut App {
                 match action {
                     Action::Show | Action::Choose => {
                         if action == Action::Choose {
+                            self.appearance_tab = false;
                             self.draft = Some(self.settings.clone());
                             self.about = false;
                             self.compact = false;
@@ -1053,8 +1260,31 @@ impl eframe::App for &mut App {
             return;
         }
         if self.compact {
-            if compact_view(ui, &self.columns, Local::now().timestamp())
-                || ui.input(|i| i.key_pressed(Key::M) || i.key_pressed(Key::Escape))
+            let step = ui.input(|i| {
+                if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+                    10
+                } else if i.key_pressed(Key::Minus) {
+                    -10
+                } else {
+                    0
+                }
+            });
+            if step != 0 {
+                let next = (self.settings.compact_percent as i32 + step).clamp(50, 160) as u16;
+                if next != self.settings.compact_percent {
+                    self.settings.compact_percent = next;
+                    self.store();
+                    self.reopen(ui.ctx());
+                    return;
+                }
+            }
+            if compact_view(
+                ui,
+                &self.columns,
+                Local::now().timestamp(),
+                self.settings.appearance,
+                self.settings.compact_percent as f32 / 100.,
+            ) || ui.input(|i| i.key_pressed(Key::M) || i.key_pressed(Key::Escape))
             {
                 self.compact = false;
                 self.reopen(ui.ctx());
@@ -1119,6 +1349,36 @@ impl eframe::App for &mut App {
 mod tests {
     use super::*;
     use crate::quota::Provider::*;
+    #[test]
+    fn compact_scale_is_independent_and_windows_use_appearance() {
+        let mut app = App::new(Settings::default(), false, false);
+        assert_eq!(
+            native_options(&app).viewport.window_level,
+            Some(egui::WindowLevel::Normal)
+        );
+        app.settings.scale = 1.5;
+        app.settings.compact_percent = 50;
+        app.settings.appearance.transparency = 40;
+        app.settings.appearance.on_top = true;
+        for mini in [false, true] {
+            app.compact = mini;
+            let opts = native_options(&app).viewport;
+            assert_eq!(opts.transparent, Some(true));
+            assert_eq!(opts.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+            assert_eq!(
+                opts.inner_size,
+                Some(if mini {
+                    vec2(507., 31.)
+                } else {
+                    vec2(1611., 846.)
+                })
+            );
+        }
+        app.compact = false;
+        app.draft = Some(app.settings.clone());
+        assert_eq!(native_options(&app).viewport.transparent, Some(false));
+    }
+
     #[test]
     fn applying_a_new_order_moves_readings_without_restarting_polling() {
         let mut app = App::new(Settings::default(), false, false);

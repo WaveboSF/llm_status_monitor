@@ -1,6 +1,6 @@
 [package]
 name = "llm-status-monitor"
-version = "0.30.0"
+version = "0.31.0"
 edition = "2024"
 description = "Local CLI quota monitor for Codex, Claude Code and Antigravity"
 

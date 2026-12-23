@@ -1,3 +1,10 @@
+# LLM Status Monitor 0.31
+
+- Pick a color for each provider and the background in Settings → Appearance.
+- Adjust transparency and optionally keep the monitor above other windows.
+- Scale the two-line view independently from 50% to 160% with the slider or
+  the plus and minus keys. Existing settings start at 100%.
+
 # LLM Status Monitor 0.30
 
 - Select Codex, Claude Code and Antigravity independently.
