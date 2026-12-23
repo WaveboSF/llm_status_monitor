@@ -132,7 +132,7 @@ static ENTRIES: std::sync::LazyLock<[(&str, Action); 4]> = std::sync::LazyLock::
     [
         (tr("Monitor öffnen", "Open monitor"), Action::Show),
         (tr("Aktualisieren", "Refresh"), Action::Refresh),
-        (tr("Anbieter …", "Providers …"), Action::Choose),
+        ("Crew …", Action::Choose),
         (tr("Beenden", "Quit"), Action::Quit),
     ]
 });

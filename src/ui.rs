@@ -192,6 +192,7 @@ pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> efr
             Ok(Action::Refresh) => app.refresh(),
             Ok(action) => {
                 if action == Action::Choose {
+                    app.appearance_tab = false;
                     app.draft = Some(app.settings.clone());
                 }
                 visible = true;
@@ -805,13 +806,7 @@ impl App {
     }
     fn picker(&mut self, ui: &mut Ui, c: &Canvas) {
         let draft = self.draft.as_mut().unwrap();
-        if c.button(
-            ui,
-            "providers-tab",
-            c.rect(20., 12., 205., 34.),
-            tr("Anbieter", "Providers"),
-            !self.appearance_tab,
-        ) {
+        if c.crew_button(ui, c.rect(20., 12., 205., 34.), !self.appearance_tab) {
             self.appearance_tab = false;
         }
         if c.button(
@@ -951,14 +946,32 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui, c: &Canvas) -> bool {
         let term = self.settings.terminal;
+        // A single column has 400 points between the two outer margins.
+        let narrow = c.w < 560.;
+        let [columns, terminal, compact, providers, appearance, refresh] = if narrow {
+            [60., 63., 66., 64., 78., 49.]
+        } else {
+            [82., 88., 80., 85., 102., 108.]
+        };
+        let terminal_x = 12. + columns + 4.;
+        let compact_x = terminal_x + terminal + 4.;
+        let refresh_x = c.w - 12. - refresh;
+        let appearance_x = refresh_x - 4. - appearance;
+        let providers_x = appearance_x - 4. - providers;
         let a = c.button(
             ui,
             "columns",
-            c.rect(12., 11., 82., 34.),
+            c.rect(12., 11., columns, 34.),
             tr("Spalten", "Columns"),
             !term,
         );
-        let b = c.button(ui, "term", c.rect(98., 11., 88., 34.), "Terminal", term);
+        let b = c.button(
+            ui,
+            "term",
+            c.rect(terminal_x, 11., terminal, 34.),
+            "Terminal",
+            term,
+        );
         if (a && term) || (b && !term) || ui.input(|i| i.key_pressed(Key::T)) {
             self.settings.terminal = !term;
             self.focus = None;
@@ -968,12 +981,25 @@ impl App {
         }
         if c.button(
             ui,
-            "choose",
-            c.rect(c.w - 223., 11., 97., 34.),
-            tr("Optionen", "Settings"),
+            "compact",
+            c.rect(compact_x, 11., compact, 34.),
+            tr("Kompakt", "Compact"),
             false,
-        ) {
-            self.appearance_tab = false;
+        ) || ui.input(|i| i.key_pressed(Key::M))
+        {
+            self.minimize(ui.ctx());
+            return true;
+        }
+        let choose = c.crew_button(ui, c.rect(providers_x, 11., providers, 34.), false);
+        let customize = c.button(
+            ui,
+            "appearance",
+            c.rect(appearance_x, 11., appearance, 34.),
+            tr("Darstellung", "Appearance"),
+            false,
+        );
+        if choose || customize {
+            self.appearance_tab = customize;
             self.draft = Some(self.settings.clone());
             self.reopen(ui.ctx());
             return true;
@@ -982,8 +1008,12 @@ impl App {
         if c.button(
             ui,
             "refresh",
-            c.rect(c.w - 120., 11., 108., 34.),
-            if busy {
+            c.rect(refresh_x, 11., refresh, 34.),
+            if narrow && busy {
+                "…"
+            } else if narrow {
+                tr("Abruf", "Refresh")
+            } else if busy {
                 tr("Abruf …", "Checking …")
             } else {
                 tr("Aktualisieren", "Refresh")
@@ -1015,16 +1045,20 @@ impl App {
                     })
                     .max_by_key(|(_, r)| (r.short, r.alert()))
                     .map(|(provider, r)| {
-                        let label = r.label();
-                        let text = format!("{} · {} · {}", provider.title(), label, alarm_text(r));
+                        let text = if c.w < 900. {
+                            format!("{}\n{}", compact_label(provider, r), alarm_text(r))
+                        } else {
+                            format!("{} · {} · {}", provider.title(), r.label(), alarm_text(r))
+                        };
                         (text, level_color(r.alert(), TEXT))
                     })
             };
             if let Some((text, color)) = text {
-                let rect = c.rect(196., 11., c.w - 427., 34.);
+                let left = compact_x + compact + 8.;
+                let rect = c.rect(left, 11., providers_x - left - 8., 34.);
                 let font = egui::FontId::proportional(14. * c.s);
                 let galley = c.p.layout_no_wrap(text.clone(), font, c.color(color));
-                let galley = if galley.size().x > rect.width() {
+                let galley = if galley.size().x > rect.width() || galley.size().y > rect.height() {
                     c.p.layout(
                         text,
                         egui::FontId::proportional(12. * c.s),
@@ -1038,7 +1072,7 @@ impl App {
                     .galley(rect.center() - galley.size() / 2., galley, color);
             }
         } else if self.save_failed {
-            c.text(189., 27., "!", 14., RED);
+            c.text(238., c.h - 23., "!", 14., RED);
         }
         false
     }
@@ -1154,24 +1188,6 @@ impl App {
                 tr("F5   Abruf     T   Ansicht", "F5   Refresh     T   View")
             };
             c.text(280., y, hints, 13., DIM);
-        }
-        if c.button(
-            ui,
-            "compact",
-            if narrow {
-                c.rect(c.w - 194., c.h - 39., 34., 31.)
-            } else {
-                c.rect(c.w - 279., c.h - 39., 80., 31.)
-            },
-            if narrow {
-                "M"
-            } else {
-                tr("Kompakt", "Compact")
-            },
-            false,
-        ) || ui.input(|i| i.key_pressed(Key::M))
-        {
-            self.minimize(ui.ctx());
         }
         if c.button(
             ui,

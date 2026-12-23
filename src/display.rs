@@ -217,6 +217,16 @@ impl Canvas {
         );
     }
     pub fn button(&self, ui: &mut Ui, id: &str, rect: Rect, text: &str, active: bool) -> bool {
+        self.button_response(ui, id, rect, text, active).clicked()
+    }
+    fn button_response(
+        &self,
+        ui: &mut Ui,
+        id: &str,
+        rect: Rect,
+        text: &str,
+        active: bool,
+    ) -> egui::Response {
         let response = ui
             .interact(rect, ui.scope_id().with(id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -231,14 +241,29 @@ impl Canvas {
                 _ => PANEL,
             },
         );
-        self.p.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(14. * self.s),
-            self.color(TEXT),
-        );
-        response.clicked()
+        let ink = self.color(TEXT);
+        let label = self
+            .p
+            .layout_no_wrap(text.into(), FontId::proportional(14. * self.s), ink);
+        let available = (rect.width() - 8. * self.s).max(1.);
+        let label = if label.size().x > available {
+            let size = 14. * self.s * available / label.size().x;
+            self.p
+                .layout_no_wrap(text.into(), FontId::proportional(size), ink)
+        } else {
+            label
+        };
+        self.p
+            .galley(rect.center() - label.size() * 0.5, label, ink);
+        response
+    }
+    pub fn crew_button(&self, ui: &mut Ui, rect: Rect, active: bool) -> bool {
+        self.button_response(ui, "providers", rect, "Crew", active)
+            .on_hover_text(tr(
+                "Wer ist mit an Bord? Programme auswählen und sortieren.",
+                "Who's on board? Choose and reorder your clients.",
+            ))
+            .clicked()
     }
 
     pub fn wrapped(&self, x: f32, y: f32, text: &str, size: f32, color: Color) -> f32 {
@@ -633,7 +658,7 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
     y
 }
 
-fn compact_label(provider: Provider, row: &Limit) -> String {
+pub fn compact_label(provider: Provider, row: &Limit) -> String {
     let source = match (provider, row.group.as_str()) {
         (Provider::Agy, g) if g.to_lowercase().starts_with("gemini") => "Agy Gemini",
         (Provider::Agy, g) if g.to_lowercase().contains("claude") => "Agy C+G",

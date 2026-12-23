@@ -15,7 +15,7 @@ The time beside each client shows when it last reported.
 
 ## Columns
 
-Open **Settings → Providers**, drag a selected row up or down and click **Apply**.
+Open **Crew**, drag a selected row up or down and click **Apply**.
 The first provider appears on the left in columns and compact mode, and
 at the top of **Terminal → All**. The monitor remembers your order after
 a restart. On first launch, click **Start monitor** to save your choices.
@@ -35,9 +35,9 @@ client in a scrolling terminal view. The bars here always show what remains.
 
 ## Two-line view
 
-Minimize the window, press **M** or click **Compact**. Each value now shows
-the **remaining** percentage, including Claude. The arrow restores the full
-window. Each view remembers its position where the desktop supports it.
+Click **Compact** next to **Terminal**, press **M** or minimize the window.
+Each value shows the **remaining** percentage, including Claude. The arrow
+restores the full window. Each view remembers its position where the desktop supports it.
 
 ![Compact view showing only the reported windows and remaining percentages](docs/compact.png)
 
@@ -47,7 +47,7 @@ reported allowance is exhausted.
 
 ## Appearance
 
-Open **Settings → Appearance**. Choose an accent for each client and a
+Open **Appearance**. Choose an accent for each client and a
 background tint. The first circle in each row restores its default.
 Warning colors still take priority when a quota runs low.
 
@@ -74,7 +74,7 @@ Warning colors still take priority when a quota runs low.
 
 ## Using the monitor
 
-- On first launch, select clients under **Providers**. The system language
+- On first launch, select clients under **Crew**. The system language
   selects German or English, with English as the fallback. The app follows
   the system light or dark appearance where available. It uses the system
   UI font and a local fixed-width font for readings and terminal text.

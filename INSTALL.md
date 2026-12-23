@@ -73,7 +73,7 @@ LaunchAgent when selected in setup.
 ## First use
 
 Select one or more providers. Only those clients will run. To change the
-15-minute default, open **Settings → Providers**, click the number, enter a value from
+15-minute default, open **Crew**, click the number, enter a value from
 5 to 99 and choose **Apply**. Use **Refresh** to retry after login or a network
 error. If the desktop cannot find an installed command, check its PATH.
 On Linux and macOS the monitor also looks in `~/.local/bin`.
