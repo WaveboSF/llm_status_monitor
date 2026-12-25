@@ -1,7 +1,6 @@
-use crate::language::tr;
 use crate::{
     cli,
-    quota::{ALL, Alert, Limit, Provider, Quotas},
+    quota::{ALL, Alert, FetchError, Limit, Provider, QuotaView, Quotas},
 };
 use eframe::egui;
 use std::{fs, io, path::PathBuf, sync::mpsc, thread};
@@ -57,6 +56,7 @@ impl Appearance {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub quota_view: Option<QuotaView>,
     pub sources: Vec<Provider>,
     pub terminal: bool,
     pub notify: bool,
@@ -71,6 +71,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            quota_view: Some(QuotaView::Remaining),
             sources: ALL.iter().take(MAX_PROVIDERS).copied().collect(),
             terminal: false,
             notify: true,
@@ -115,6 +116,11 @@ impl Settings {
             serde_json::from_slice(&fs::read(settings_path().ok()?).ok()?).ok()?;
         Some(Self {
             appearance: Appearance::load(&value["appearance"]),
+            quota_view: match value["quota_view"].as_str() {
+                Some("used") => Some(QuotaView::Used),
+                Some("provider") => None,
+                _ => Some(QuotaView::Remaining),
+            },
             // An invalid saved list must never fall back to polling all clients.
             sources: selection(value["providers"].as_str()?).unwrap_or_default(),
             terminal: value["terminal"].as_bool().unwrap_or(false),
@@ -142,6 +148,11 @@ impl Settings {
             &file,
             &serde_json::json!({
                 "appearance": self.appearance.json(),
+                "quota_view": match self.quota_view {
+                    Some(QuotaView::Remaining) => "remaining",
+                    Some(QuotaView::Used) => "used",
+                    None => "provider",
+                },
                 "compact_percent":self.compact_percent,
                 "providers": self.sources.iter().map(|p|p.cli()).collect::<Vec<_>>().join(","),
                 "minutes":self.minutes,"notifications":self.notify, "terminal":self.terminal,"scale":self.scale,"positions":self.positions,"compact_width":self.compact_width
@@ -158,7 +169,7 @@ pub struct Column {
     pub provider: Provider,
     pub rows: Vec<Limit>,
     pub updated: Option<i64>,
-    pub error: Option<&'static str>,
+    pub error: Option<FetchError>,
     pub due: i64,
     pending: Option<mpsc::Receiver<Quotas>>,
 }
@@ -179,11 +190,20 @@ impl Column {
         self.pending.is_some()
     }
 
-    pub fn update(&mut self, result: Quotas, now: i64, interval: i64) -> Vec<String> {
+    pub fn update(
+        &mut self,
+        result: Quotas,
+        now: i64,
+        interval: i64,
+        view: QuotaView,
+    ) -> Vec<String> {
         self.due = now + interval * 60;
         match result {
             Err(error) => {
-                self.error = Some(error);
+                let previous = self.error.replace(error);
+                if error.check_login() && !previous.is_some_and(FetchError::check_login) {
+                    return vec![error.message().into()];
+                }
                 vec![]
             }
             Ok(rows) => {
@@ -199,7 +219,7 @@ impl Column {
                     if old.is_none_or(|r| {
                         row.alert() > r.alert() || r.reset.is_some_and(|t| t <= now)
                     }) {
-                        alerts.push(format!("{} · {}", row.label(), alarm_text(row)));
+                        alerts.push(format!("{} · {}", row.label(), view.alarm(row)));
                     }
                 }
 
@@ -216,10 +236,11 @@ impl Column {
             let result = match rx.try_recv() {
                 Ok(q) => q,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => Err("CLI worker stopped"),
+                Err(mpsc::TryRecvError::Disconnected) => Err(FetchError::WorkerStopped),
             };
             self.pending = None;
-            let alerts = self.update(result, now, settings.minutes);
+            let view = self.provider.quota_view(settings.quota_view);
+            let alerts = self.update(result, now, settings.minutes, view);
             if settings.notify && !alerts.is_empty() {
                 let title = self.provider.title();
                 thread::spawn(move || {
@@ -241,18 +262,6 @@ impl Column {
                 }
             });
         }
-    }
-}
-
-pub fn alarm_text(row: &Limit) -> String {
-    if row.alert() == Alert::Empty {
-        tr("Limit erreicht", "Limit reached").into()
-    } else if row.remaining < 0.01 {
-        tr("<0,01 % übrig", "<0.01% left").into()
-    } else if row.remaining.fract() == 0. {
-        format!("{:.0} {}", row.remaining, tr("% übrig", "% left"))
-    } else {
-        format!("{:.2} {}", row.remaining, tr("% übrig", "% left")).replace('.', tr(",", "."))
     }
 }
 
@@ -287,21 +296,49 @@ mod tests {
         assert_eq!(Appearance::load(&a.json()), a);
     }
     #[test]
+    fn login_hint_is_sent_once_until_recovery() {
+        for provider in ALL {
+            let mut col = Column::new(provider);
+            let view = QuotaView::Remaining;
+            assert!(
+                col.update(Err(FetchError::Timeout), 50, 15, view)
+                    .is_empty()
+            );
+            let warning = col.update(Err(FetchError::NoQuota), 100, 15, view);
+            assert_eq!(warning, [FetchError::NoQuota.message()]);
+            assert!(col.rows.is_empty());
+            for error in [FetchError::NoQuota, FetchError::RequestFailed] {
+                assert!(col.update(Err(error), 200, 15, QuotaView::Used).is_empty());
+            }
+            assert!(col.update(values(72.), 300, 15, view).is_empty());
+            assert_eq!(col.error, None);
+            assert_eq!(col.update(Err(FetchError::NoQuota), 400, 15, view), warning);
+            assert_eq!(col.rows[0].remaining, 72.);
+        }
+    }
+
+    #[test]
     fn notify_only_on_entry_escalation_or_reentry() {
-        let mut col = Column::new(Provider::Claude);
-        for (left, count) in [
-            (100., 0),
-            (20., 1),
-            (19., 0),
-            (5., 1),
-            (1., 0),
-            (0., 1),
-            (0., 0),
-            (98., 0),
-            (19., 1),
-        ] {
-            assert_eq!(col.update(values(left), 1000, DEFAULT_MINUTES).len(), count);
-            assert_eq!(col.due, 1900);
+        for (view, warning) in [(QuotaView::Remaining, "20"), (QuotaView::Used, "80")] {
+            let mut col = Column::new(Provider::Claude);
+            for (left, count) in [
+                (100., 0),
+                (20., 1),
+                (19., 0),
+                (5., 1),
+                (1., 0),
+                (0., 1),
+                (0., 0),
+                (98., 0),
+                (19., 1),
+            ] {
+                let alerts = col.update(values(left), 1000, DEFAULT_MINUTES, view);
+                assert_eq!(alerts.len(), count);
+                if left == 20. {
+                    assert!(alerts[0].contains(warning));
+                }
+                assert_eq!(col.due, 1900);
+            }
         }
     }
 
@@ -314,9 +351,12 @@ mod tests {
             let mut rows = values(4.).unwrap();
             rows[0].reset = Some(150);
             let mut col = Column::new(Provider::Agy);
-            assert!(col.update(Ok(rows), 151, period).is_empty());
+            assert!(
+                col.update(Ok(rows), 151, period, QuotaView::Remaining)
+                    .is_empty()
+            );
             assert_eq!(col.due, 151 + expected * 60);
-            col.update(Err("offline"), 200, period);
+            col.update(Err(FetchError::Timeout), 200, period, QuotaView::Remaining);
             assert_eq!(col.due, 200 + expected * 60);
         }
     }
@@ -324,17 +364,23 @@ mod tests {
     #[test]
     fn stale_keeps_last_time_and_recovery_replaces_the_whole_snapshot() {
         let mut col = Column::new(Provider::Codex);
-        assert_eq!(col.update(values(1.), 100, 15).len(), 1);
-        col.update(Err("offline"), 200, 15);
+        assert_eq!(
+            col.update(values(1.), 100, 15, QuotaView::Remaining).len(),
+            1
+        );
+        col.update(Err(FetchError::Timeout), 200, 15, QuotaView::Remaining);
         assert_eq!(col.updated, Some(100));
-        assert_eq!(col.error, Some("offline"));
+        assert_eq!(col.error, Some(FetchError::Timeout));
         assert_eq!(col.rows[0].remaining, 1.);
         assert_eq!(col.due, 1100);
-        assert!(col.update(values(1.), 321, 15).is_empty());
+        assert!(
+            col.update(values(1.), 321, 15, QuotaView::Remaining)
+                .is_empty()
+        );
         let mut other = values(40.).unwrap();
         other[0].short = false;
         other[0].window = "weekly".into();
-        col.update(Ok(other), 401, 15);
+        col.update(Ok(other), 401, 15, QuotaView::Remaining);
         assert!(col.error.is_none());
         assert_eq!(col.rows.len(), 1);
         assert_eq!(col.rows[0].window, "weekly");

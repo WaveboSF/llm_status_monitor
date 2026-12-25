@@ -11,7 +11,7 @@ only your selected terminal clients for their latest quota readings. Set
 the interval to 5–99 minutes or double-click a reading to refresh now.
 The time beside each client shows when it last reported.
 
-**[Version 0.31](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.31)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
+**[Version 0.40](https://github.com/WaveboSF/llm_status_monitor/releases/tag/v0.40)** · [Installation](INSTALL.md) · [Changes](CHANGELOG.md)
 
 ## Columns
 
@@ -20,30 +20,36 @@ The first provider appears on the left in columns and compact mode, and
 at the top of **Terminal → All**. The monitor remembers your order after
 a restart. On first launch, click **Start monitor** to save your choices.
 
-Each client keeps its familiar convention. Codex and Antigravity show what is
-left. Claude shows how much you have used. A warning at the top always refers
-to the remaining quota.
+Under **Crew → Show for all**, choose **Remaining** (the default) to count down
+or **Used** to count up. The choice applies to every client, including
+Claude Code. It changes the numbers, bars and warnings in all views and
+the percentages printed by `--once`. The monitor remembers your choice.
+Switching reuses the current readings without calling any client.
+
+Click the active button again to clear both buttons. In **Client default**
+mode, Codex and Antigravity show what remains and Claude Code shows what
+you have used. The warning colors always reflect how close you are to the limit.
 
 ![Columns with three providers and a low session quota](docs/columns.png)
 
 ## Terminal
 
 Click a column heading to focus on that provider. Select **All** to see every
-client in a scrolling terminal view. The bars here always show what remains.
+client in a scrolling terminal view. Each bar follows your quota setting.
 
 ![Terminal view with separate weekly and five-hour limits for two Antigravity groups](docs/terminal.png)
 
 ## Two-line view
 
 Click **Compact** next to **Terminal**, press **M** or minimize the window.
-Each value shows the **remaining** percentage, including Claude. The arrow
+Hover over a value to see the quota window and the selected measure. The arrow
 restores the full window. Each view remembers its position where the desktop supports it.
 
 ![Compact view showing only the reported windows and remaining percentages](docs/compact.png)
 
 All screenshots use simulated CLI replies. The monitor leaves out unreported
-windows. A dash in the two-line view means no current reading. Zero means the
-reported allowance is exhausted.
+windows. A dash in the two-line view means no current reading. An exhausted
+allowance reads **0% remaining** or **100% used**.
 
 ## Appearance
 
@@ -65,12 +71,12 @@ Warning colors still take priority when a quota runs low.
 
 | Platform | Setup | Portable |
 | --- | --- | --- |
-| Linux x86-64 | [Graphical installer](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-Setup-amd64.run) | [TAR.GZ](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-linux-x86_64.tar.gz) |
-| macOS 12+ · Apple silicon and Intel | [Universal setup](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-macOS-universal-Setup.zip) | [App ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-macOS-universal.zip) |
-| Windows 10 and 11 x64 | [Setup EXE](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-Setup-x64.exe) | [ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-Windows-x64.zip) |
+| Linux x86-64 | [Graphical installer](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-Setup-amd64.run) | [TAR.GZ](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-linux-x86_64.tar.gz) |
+| macOS 12+ · Apple silicon and Intel | [Universal setup](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-macOS-universal-Setup.zip) | [App ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-macOS-universal.zip) |
+| Windows 10 and 11 x64 | [Setup EXE](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-Setup-x64.exe) | [ZIP](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-Windows-x64.zip) |
 
-[SHA-256 checksums](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/SHA256SUMS)
-· [Linux Rust source archive](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.31/LLM-Status-Monitor-0.31-linux-source.tar.gz)
+[SHA-256 checksums](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/SHA256SUMS)
+· [Linux Rust source archive](https://github.com/WaveboSF/llm_status_monitor/releases/download/v0.40/LLM-Status-Monitor-0.40-linux-source.tar.gz)
 
 ## Using the monitor
 
@@ -86,7 +92,8 @@ Warning colors still take priority when a quota runs low.
   The footer shows the countdown beside your local date and time.
 - **T** switches between columns and terminal. Resize the window, use the plus
   and minus keys or drag the scale control. Click the scale to reset it.
-- Optional desktop notifications warn at **20%, 5% and 0% remaining**.
+- Optional desktop notifications warn at **20%, 5% and 0% remaining**
+  or equivalently **80%, 95% and 100% used**.
   Warnings repeat on escalation or after recovery. Rapid use can exhaust a
   quota between checks. Old readings are marked stale when a check fails.
 - With a system tray, closing the window keeps the monitor running. Use the
@@ -118,6 +125,19 @@ any client.
 Claude's parser expects English usage lines. Client-supplied names and
 descriptions keep their original language. The monitor does not infer a
 five-hour limit from a weekly one.
+
+## If a reading is missing
+
+The affected client shows a short checklist in Columns and Terminal.
+In Compact, hover over the dash for a hint and press **M** for the checklist.
+If a client returns no quotas or the request fails, the monitor suggests
+checking your login. With desktop notifications enabled, it sends one
+reminder while that problem persists.
+
+1. Start the affected command (`codex`, `claude` or `agy`) in a terminal.
+2. Check the account and sign in again if needed. If the command is missing,
+   check its installation and the desktop PATH. For timeouts, check your connection.
+3. Return to the monitor and press **F5**. The next successful reading clears the message.
 
 ## Build from source on Linux
 

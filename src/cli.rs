@@ -1,4 +1,4 @@
-use crate::quota::{Provider, Quotas, parse};
+use crate::quota::{FetchError, Provider, Quotas, parse};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -10,7 +10,6 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REPLY: u64 = 4 * 1024 * 1024;
-const READ_ERROR: &str = "Incomplete CLI response";
 
 fn request(source: Provider) -> Command {
     let mut cmd = crate::platform::command(source.cli());
@@ -31,16 +30,20 @@ fn request(source: Provider) -> Command {
     cmd
 }
 
-fn rpc(reader: &mut impl BufRead, id: u64) -> Result<Value, &'static str> {
+fn rpc(reader: &mut impl BufRead, id: u64) -> Result<Value, FetchError> {
     let mut line = String::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line).map_err(|_| READ_ERROR)? == 0 {
-            return Err(READ_ERROR);
+        if reader
+            .read_line(&mut line)
+            .map_err(|_| FetchError::Incomplete)?
+            == 0
+        {
+            return Err(FetchError::Incomplete);
         }
-        let msg: Value = serde_json::from_str(&line).map_err(|_| READ_ERROR)?;
+        let msg: Value = serde_json::from_str(&line).map_err(|_| FetchError::Incomplete)?;
         if msg["id"] == id {
-            return msg.get("result").cloned().ok_or("Codex request failed");
+            return msg.get("result").cloned().ok_or(FetchError::RequestFailed);
         }
     }
 }
@@ -53,15 +56,15 @@ fn read_reply(source: Provider, mut input: ChildStdin, output: ChildStdout) -> Q
             env!("CARGO_PKG_VERSION"),
             r#""}}}"#
         );
-        writeln!(input, "{init}").map_err(|_| READ_ERROR)?;
+        writeln!(input, "{init}").map_err(|_| FetchError::Incomplete)?;
         rpc(&mut reader, 1)?;
         let ready = r#"{"method":"initialized"}"#;
         let query = r#"{"id":2,"method":"account/rateLimits/read"}"#;
-        writeln!(input, "{ready}\n{query}").map_err(|_| READ_ERROR)?;
+        writeln!(input, "{ready}\n{query}").map_err(|_| FetchError::Incomplete)?;
         rpc(&mut reader, 2)?
     } else {
         drop(input);
-        serde_json::from_reader(reader).map_err(|_| READ_ERROR)?
+        serde_json::from_reader(reader).map_err(|_| FetchError::Incomplete)?
     };
     parse(source, &data)
 }
@@ -72,14 +75,14 @@ pub fn fetch(source: Provider) -> Quotas {
     let dir = tempfile::Builder::new()
         .prefix("quota-")
         .tempdir()
-        .map_err(|_| "No temporary directory")?;
+        .map_err(|_| FetchError::NoTempDir)?;
     let mut child = request(source)
         .current_dir(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "CLI unavailable")?;
+        .map_err(|_| FetchError::Unavailable)?;
     let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -88,17 +91,17 @@ pub fn fetch(source: Provider) -> Quotas {
     let result = rx.recv_timeout(TIMEOUT);
     if result.is_err() {
         crate::platform::stop(&mut child);
-        return Err("CLI timed out");
+        return Err(FetchError::Timeout);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return result.unwrap(),
-            Ok(Some(_)) => return Err("CLI failed · check login"),
+            Ok(Some(_)) => return Err(FetchError::RequestFailed),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             _ => {
                 crate::platform::stop(&mut child);
-                return Err("CLI did not exit");
+                return Err(FetchError::DidNotExit);
             }
         }
     }

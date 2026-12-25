@@ -1,8 +1,8 @@
 use crate::language::tr;
 use crate::{
     display::*,
-    monitor::{Appearance, Column, Settings, alarm_text},
-    quota::{ALL, Alert, Limit, Provider},
+    monitor::{Appearance, Column, Settings},
+    quota::{ALL, Alert, Limit, Provider, QuotaView},
 };
 use chrono::{Local, TimeZone};
 use eframe::egui::{
@@ -81,7 +81,7 @@ fn native_options(app: &App) -> eframe::NativeOptions {
         event_loop_builder: Some(Box::new(crate::platform::window)),
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
-            .with_title("LLM Status Monitor")
+            .with_title(format!("LLM Status Monitor {}", crate::VERSION))
             .with_transparent(!choose && settings.appearance.transparency > 0)
             // Transition after mapping. Early requests can be lost, while
             // winit on Windows skips a level it thinks is already active.
@@ -213,7 +213,7 @@ fn provider_row(
 ) {
     let draggable = selected.len() > 1 && selected.contains(&p);
     let selected = selected.contains(&p);
-    let rect = c.rect(20., y, c.w - 40., 45.);
+    let rect = c.rect(20., y, c.w - 40., 37.);
     c.fill(
         rect,
         7.,
@@ -226,7 +226,7 @@ fn provider_row(
         },
     );
     c.fill(
-        c.rect(34., y + 13., 19., 19.),
+        c.rect(34., y + 9., 19., 19.),
         4.,
         if selected {
             c.appearance.accent(p, accent(p))
@@ -235,17 +235,17 @@ fn provider_row(
         },
     );
     if selected {
-        c.p.line_segment([c.at(38., y + 22.), c.at(42., y + 26.)], (2. * c.s, BG));
-        c.p.line_segment([c.at(42., y + 26.), c.at(49., y + 18.)], (2. * c.s, BG));
+        c.p.line_segment([c.at(38., y + 18.), c.at(42., y + 22.)], (2. * c.s, BG));
+        c.p.line_segment([c.at(42., y + 22.), c.at(49., y + 14.)], (2. * c.s, BG));
     } else {
-        c.fill(c.rect(36., y + 15., 15., 15.), 3., BG);
+        c.fill(c.rect(36., y + 11., 15., 15.), 3., BG);
     }
-    c.text(68., y + 22., p.title(), 17., TEXT);
-    c.right(c.w - 63., y + 22., p.cli(), 14., DIM);
+    c.text(68., y + 18., p.title(), 17., TEXT);
+    c.right(c.w - 63., y + 18., p.cli(), 14., DIM);
 
     if draggable {
         for x in [c.w - 43., c.w - 37.] {
-            for dy in [16., 22., 28.] {
+            for dy in [12., 18., 24.] {
                 c.p.circle_filled(c.at(x, y + dy), 1.6 * c.s, c.color(DIM));
             }
         }
@@ -253,8 +253,8 @@ fn provider_row(
 }
 
 fn provider_list(ui: &mut Ui, c: &Canvas, sources: &mut Vec<Provider>) {
-    const TOP: f32 = 82.;
-    const STEP: f32 = 51.;
+    const TOP: f32 = 76.;
+    const STEP: f32 = 42.;
     let y = |i: usize| TOP + STEP * i as f32;
     let mut rows = sources.clone();
     rows.extend(ALL.into_iter().filter(|p| !sources.contains(p)));
@@ -270,7 +270,7 @@ fn provider_list(ui: &mut Ui, c: &Canvas, sources: &mut Vec<Provider>) {
         // Keep the grab attached to the provider when it changes rows.
         let response = ui
             .interact(
-                c.rect(20., y(i), c.w - 40., 45.),
+                c.rect(20., y(i), c.w - 40., 37.),
                 ui.scope_id().with(("select", p.cli())),
                 sense,
             )
@@ -304,7 +304,7 @@ fn provider_list(ui: &mut Ui, c: &Canvas, sources: &mut Vec<Provider>) {
             }
             if response.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                floating = Some((p, (pointer_y - 22.).clamp(TOP, y(sources.len() - 1))));
+                floating = Some((p, (pointer_y - 18.).clamp(TOP, y(sources.len() - 1))));
             }
             break;
         }
@@ -312,7 +312,7 @@ fn provider_list(ui: &mut Ui, c: &Canvas, sources: &mut Vec<Provider>) {
     for (i, &p) in rows.iter().enumerate() {
         if floating.is_some_and(|(grabbed, _)| grabbed == p) {
             c.fill(
-                c.rect(20., y(i), c.w - 40., 45.),
+                c.rect(20., y(i), c.w - 40., 37.),
                 7.,
                 Color::from_rgb(56, 62, 76),
             );
@@ -735,8 +735,10 @@ impl App {
                 col.due += change;
             }
         }
+        if settings.sources != self.settings.sources {
+            self.focus = None;
+        }
         self.settings = settings;
-        self.focus = None;
         self.draft = None;
         self.store();
     }
@@ -797,6 +799,7 @@ impl App {
         let s = (size / base).min_elem();
         Canvas {
             appearance: self.draft.as_ref().unwrap_or(&self.settings).appearance,
+            quota_view: self.settings.quota_view,
             origin: area.center() - base * s / 2.,
             p: ui.painter().clone(),
             w: base.x,
@@ -832,27 +835,37 @@ impl App {
                 DIM,
             );
             provider_list(ui, c, &mut draft.sources);
-            let rect = c.rect(20., 239., c.w - 40., 34.);
+            let rect = c.rect(20., 207., c.w - 40., 34.);
             let toggle = ui
                 .interact(rect, ui.scope_id().with("notify"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tr(
+                    "Auch bei fehlenden Kontingenten einmal an die Anmeldung erinnern.",
+                    "Also remind me once to check my login if quota data is missing.",
+                ));
             c.fill(
-                c.rect(22., 247., 32., 18.),
+                c.rect(22., 215., 32., 18.),
                 9.,
                 if draft.notify { BLUE } else { DIM },
             );
             c.fill(
-                c.rect(if draft.notify { 38. } else { 24. }, 249., 14., 14.),
+                c.rect(if draft.notify { 38. } else { 24. }, 217., 14., 14.),
                 7.,
                 BG,
             );
             c.text(
                 66.,
-                256.,
-                tr(
-                    "Desktop-Hinweis bei 20 %, 5 % und 0 % Rest",
-                    "Notify me at 20%, 5% and 0% remaining",
-                ),
+                224.,
+                match draft.quota_view {
+                    Some(QuotaView::Remaining) | None => tr(
+                        "Desktop-Hinweis bei 20 %, 5 % und 0 % Rest",
+                        "Notify me at 20%, 5% and 0% remaining",
+                    ),
+                    Some(QuotaView::Used) => tr(
+                        "Hinweis bei 80 %, 95 % und 100 % Verbrauch",
+                        "Notify me at 80%, 95% and 100% used",
+                    ),
+                },
                 15.,
                 if toggle.hovered() || toggle.has_focus() {
                     BLUE
@@ -863,26 +876,53 @@ impl App {
             if toggle.clicked() {
                 draft.notify = !draft.notify;
             }
+            let mode = if draft.quota_view.is_none() {
+                tr("Wie beim Anbieter", "Client default")
+            } else {
+                tr("Anzeige für alle", "Show for all")
+            };
+            c.text(22., 266., mode, 15., TEXT);
+            for (x, id, label, view) in [
+                (
+                    170.,
+                    "remaining",
+                    tr("Übrig", "Remaining"),
+                    QuotaView::Remaining,
+                ),
+                (307., "used", tr("Verbraucht", "Used"), QuotaView::Used),
+            ] {
+                let active = draft.quota_view == Some(view);
+                if c.button_response(ui, id, c.rect(x, 249., 133., 34.), label, active)
+                    .on_hover_text(tr(
+                        "Erneut anklicken für die Anzeige des jeweiligen Anbieters.",
+                        "Click the active button again to use each client's default.",
+                    ))
+                    .clicked()
+                {
+                    draft.quota_view = (!active).then_some(view);
+                    ui.ctx().request_repaint();
+                }
+            }
             c.text(
                 22.,
-                302.,
+                309.,
                 tr("Aktualisieren alle", "Refresh every"),
                 15.,
                 TEXT,
             );
-            if c.button(ui, "slower", c.rect(170., 285., 34., 34.), "−", false) {
+            if c.button(ui, "slower", c.rect(170., 292., 34., 34.), "−", false) {
                 draft.minutes = (draft.minutes - 1).max(*crate::monitor::MINUTES.start());
             }
             ui.put(
-                c.rect(210., 285., 56., 34.),
+                c.rect(210., 292., 56., 34.),
                 egui::DragValue::new(&mut draft.minutes)
                     .range(crate::monitor::MINUTES)
                     .speed(0.25),
             );
-            if c.button(ui, "faster", c.rect(272., 285., 34., 34.), "+", false) {
+            if c.button(ui, "faster", c.rect(272., 292., 34., 34.), "+", false) {
                 draft.minutes = (draft.minutes + 1).min(*crate::monitor::MINUTES.end());
             }
-            c.text(316., 302., tr("Min. (5–99)", "min (5–99)"), 15., DIM);
+            c.text(316., 309., tr("Min. (5–99)", "min (5–99)"), 15., DIM);
         }
         let n = draft.sources.len();
         if self.appearance_tab && n > 0 {
@@ -1045,10 +1085,11 @@ impl App {
                     })
                     .max_by_key(|(_, r)| (r.short, r.alert()))
                     .map(|(provider, r)| {
+                        let view = provider.quota_view(self.settings.quota_view);
                         let text = if c.w < 900. {
-                            format!("{}\n{}", compact_label(provider, r), alarm_text(r))
+                            format!("{}\n{}", compact_label(provider, r), view.alarm(r))
                         } else {
-                            format!("{} · {} · {}", provider.title(), r.label(), alarm_text(r))
+                            format!("{} · {} · {}", provider.title(), r.label(), view.alarm(r))
                         };
                         (text, level_color(r.alert(), TEXT))
                     })
@@ -1311,13 +1352,8 @@ impl eframe::App for &mut App {
                     0
                 }
             });
-            let (expand, handle) = compact_view(
-                ui,
-                &self.columns,
-                Local::now().timestamp(),
-                self.settings.appearance,
-                self.settings.compact_percent as f32 / 100.,
-            );
+            let (expand, handle) =
+                compact_view(ui, &self.columns, Local::now().timestamp(), &self.settings);
             let old = self.settings.compact_percent;
             let mut next = old as i32 + step;
             if handle.clicked() {
@@ -1430,6 +1466,10 @@ mod tests {
         for mini in [false, true] {
             app.compact = mini;
             let opts = native_options(&app).viewport;
+            assert_eq!(
+                opts.title,
+                Some(format!("LLM Status Monitor {}", crate::VERSION))
+            );
             assert_eq!(opts.transparent, Some(true));
             assert_eq!(opts.window_level, Some(egui::WindowLevel::Normal));
             app.level_pending = true;
@@ -1451,6 +1491,19 @@ mod tests {
         app.compact = false;
         app.draft = Some(app.settings.clone());
         assert_eq!(native_options(&app).viewport.transparent, Some(false));
+    }
+
+    #[test]
+    fn switching_quota_view_keeps_the_focused_client_and_deadline() {
+        let mut app = App::new(Settings::default(), false, false);
+        app.focus = Some(1);
+        app.columns[1].due = 1210;
+        let mut draft = app.settings.clone();
+        draft.quota_view = Some(QuotaView::Used);
+        app.select(draft);
+        assert_eq!(app.settings.quota_view, Some(QuotaView::Used));
+        assert_eq!(app.focus, Some(1));
+        assert_eq!(app.columns[1].due, 1210);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::language::tr;
 use crate::{
-    monitor::{Appearance, Column, alarm_text},
-    quota::{Alert, Limit, Provider},
+    monitor::{Appearance, Column, Settings},
+    quota::{Alert, Limit, Provider, QuotaView},
     ui::reset_label,
 };
 use chrono::{Local, TimeZone};
@@ -162,6 +162,7 @@ fn countdown(seconds: i64) -> String {
 #[derive(Clone)]
 pub struct Canvas {
     pub appearance: Appearance,
+    pub quota_view: Option<QuotaView>,
     pub p: Painter,
     pub origin: Pos2,
     pub s: f32,
@@ -219,7 +220,7 @@ impl Canvas {
     pub fn button(&self, ui: &mut Ui, id: &str, rect: Rect, text: &str, active: bool) -> bool {
         self.button_response(ui, id, rect, text, active).clicked()
     }
-    fn button_response(
+    pub fn button_response(
         &self,
         ui: &mut Ui,
         id: &str,
@@ -335,6 +336,7 @@ pub fn scrolled(
     let result = scroll.show(&mut child, |inside| {
         let canvas = Canvas {
             appearance: parent.appearance,
+            quota_view: parent.quota_view,
             p: inside.painter().clone(),
             origin: inside.max_rect().min,
             s,
@@ -458,20 +460,32 @@ pub fn columns(ui: &mut Ui, canvas: &Canvas, cols: &[Column], now: i64) -> Optio
     clicked
 }
 
-fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
-    let mut y = 14.;
-    if let Some(e) = col.error {
-        y += c.wrapped(16., y, crate::language::error(e), 14., RED) + 8.;
+fn error_details(c: &Canvas, col: &Column, mut y: f32, font: f32) -> f32 {
+    if let Some(error) = col.error {
+        y += c.wrapped(16., y, error.message(), font, RED) + 10.;
+        let retry = tr("Im Monitor F5 drücken.", "Press F5 in the monitor.");
+        y += c.wrapped(
+            16.,
+            y,
+            &error.checklist(col.provider, retry),
+            font - 1.,
+            TEXT,
+        ) + 14.;
         if col.updated.is_some() {
             y += c.wrapped(
                 16.,
                 y,
                 tr("Letzter Stand · veraltet", "Last reading · stale"),
-                13.,
+                font - 1.,
                 AMBER,
             ) + 8.;
         }
     }
+    y
+}
+
+fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
+    let mut y = error_details(c, col, 14., 14.);
     if col.rows.is_empty() && col.error.is_none() {
         c.text(
             16.,
@@ -482,6 +496,7 @@ fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
         );
     }
     let p = col.provider;
+    let view = p.quota_view(c.quota_view);
     let mut group = "";
     for row in &col.rows {
         let expired = row.reset.is_some_and(|t| t <= now);
@@ -510,12 +525,12 @@ fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
                 c.appearance.accent(p, accent(p)),
             ) + 7.;
         }
-        let remaining = row.remaining as f32 / 100.;
+        let ratio = view.ratio(row);
         if p == Provider::Agy {
             c.mono(16., y + 9., crate::language::window(&row.window), 14., TEXT);
-            c.right(c.w - 16., y + 9., row.percent(p), 14., color);
+            c.right(c.w - 16., y + 9., view.percent(row, true), 14., color);
             c.mono(16., y + 32., "[", 15., TEXT);
-            c.meter([26., y + 25., c.w - 52., 14.], remaining, color, 1);
+            c.meter([26., y + 25., c.w - 52., 14.], ratio, color, 1);
             c.right(c.w - 16., y + 32., "]", 15., TEXT);
             c.mono(16., y + 54., relative(row, now), 13., color);
             y += 78.;
@@ -527,13 +542,12 @@ fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
                 16.,
                 TEXT,
             );
-            c.right(c.w - 16., y + 11., row.percent(p), 16., color);
-            let used = p == Provider::Claude;
+            c.right(c.w - 16., y + 11., view.percent(row, false), 16., color);
             c.meter(
                 [16., y + 33., c.w - 32., 16.],
-                if used { 1. - remaining } else { remaining },
+                ratio,
                 color,
-                if used { 36 } else { 24 },
+                if p == Provider::Claude { 36 } else { 24 },
             );
             y += 60.;
             let label = reset_label(row, now);
@@ -544,8 +558,8 @@ fn column_body(c: &Canvas, col: &Column, now: i64) -> f32 {
                 c.mono(16., y + 10., relative(row, now), 13., normal);
                 y += 26.;
             }
-            if row.alert() != Alert::Normal && col.error.is_none() && !expired {
-                c.text(16., y + 12., alarm_text(row), 15., color);
+            if row.alert() == Alert::Empty && col.error.is_none() && !expired {
+                c.text(16., y + 12., view.alarm(row), 15., color);
                 y += 26.;
             }
             y += 18.;
@@ -562,6 +576,7 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
         .filter(|(i, _)| focus.is_none_or(|f| f == *i))
     {
         let p = col.provider;
+        let view = p.quota_view(c.quota_view);
         c.mono(
             12.,
             y + 10.,
@@ -581,19 +596,7 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
             if col.error.is_some() { RED } else { BLUE },
         );
         y += 36.;
-        if let Some(e) = col.error {
-            y += c.wrapped(
-                14.,
-                y,
-                &format!(
-                    "{}  ·  {}",
-                    crate::language::error(e),
-                    tr("Kein aktueller Stand", "No current reading")
-                ),
-                16.,
-                RED,
-            ) + 12.;
-        }
+        y = error_details(c, col, y, 16.);
         let mut group = "";
         for row in &col.rows {
             if row.group != group {
@@ -621,7 +624,10 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
                 format!(
                     "{} {}",
                     crate::language::window(suffix),
-                    tr("· Restkontingent", "Limit Remaining")
+                    match view {
+                        QuotaView::Remaining => tr("· Restkontingent", "Limit Remaining"),
+                        QuotaView::Used => tr("· Verbraucht", "· Used"),
+                    }
                 ),
                 17.,
                 TEXT,
@@ -632,16 +638,11 @@ pub fn terminal(c: &Canvas, cols: &[Column], focus: Option<usize>, now: i64) -> 
                 level_color(row.alert(), c.appearance.accent(p, GREEN))
             };
             c.mono(46., y + 31., "[", 18., TEXT);
-            c.meter(
-                [58., y + 22., c.w - 187., 18.],
-                row.remaining as f32 / 100.,
-                color,
-                1,
-            );
+            c.meter([58., y + 22., c.w - 187., 18.], view.ratio(row), color, 1);
             c.mono(
                 c.w - 128.,
                 y + 31.,
-                format!("] {}", row.remaining_percent()),
+                format!("] {}", view.number(row, true)),
                 17.,
                 if row.alert() == Alert::Normal {
                     TEXT
@@ -675,14 +676,11 @@ pub fn compact_label(provider: Provider, row: &Limit) -> String {
     format!("{source} · {duration}")
 }
 
-fn compact_value(row: &Limit, stale: bool) -> String {
+fn compact_value(row: &Limit, stale: bool, view: QuotaView) -> String {
     if stale {
-        return "—".into();
-    }
-    if row.remaining.fract().abs() < 1e-8 {
-        format!("{:.0}%", row.remaining)
+        "—".into()
     } else {
-        row.remaining_percent()
+        view.number(row, false)
     }
 }
 
@@ -708,12 +706,14 @@ pub fn compact_view(
     ui: &mut Ui,
     columns: &[Column],
     now: i64,
-    appearance: Appearance,
-    s: f32,
+    settings: &Settings,
 ) -> (bool, egui::Response) {
+    let appearance = settings.appearance;
+    let s = settings.compact_percent as f32 / 100.;
     let area = ui.max_rect();
     let c = Canvas {
         appearance,
+        quota_view: settings.quota_view,
         p: ui.painter().clone(),
         origin: area.min,
         w: area.width() / s,
@@ -742,11 +742,12 @@ pub fn compact_view(
                         ..c.clone()
                     };
                     let p = col.provider;
+                    let view = p.quota_view(c.quota_view);
                     let (title, number, color, tip) = if let Some(row) = col.rows.get(i) {
                         let stale = col.error.is_some() || row.reset.is_some_and(|t| t <= now);
                         (
                             compact_label(p, row),
-                            compact_value(row, stale),
+                            compact_value(row, stale, view),
                             if stale {
                                 DIM
                             } else {
@@ -759,7 +760,14 @@ pub fn compact_view(
                                 if stale {
                                     tr("Kein aktueller Stand", "No current reading")
                                 } else {
-                                    tr("Restkontingent", "Remaining quota")
+                                    match view {
+                                        QuotaView::Remaining => {
+                                            tr("Restkontingent", "Remaining quota")
+                                        }
+                                        QuotaView::Used => {
+                                            tr("Verbrauchtes Kontingent", "Used quota")
+                                        }
+                                    }
                                 }
                             ),
                         )
@@ -793,6 +801,17 @@ pub fn compact_view(
                         let pos = egui::pos2(r.center().x, d.at(0., y).y) - galley.size() * 0.5;
                         painter.galley(pos, galley, color);
                     }
+                    // A compact window may be only 31 points tall.
+                    let tip = match col.error {
+                        Some(error) if error.check_login() => {
+                            tr("Login prüfen · M für Hilfe", "Check login · M for help")
+                        }
+                        Some(_) => tr(
+                            "Abruf fehlgeschlagen · M für Hilfe",
+                            "Check failed · M for help",
+                        ),
+                        None => &tip,
+                    };
                     row_ui
                         .interact(r, row_ui.scope_id().with((p.cli(), i)), Sense::hover())
                         .on_hover_text(tip);
@@ -898,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_shows_left_including_claude_and_hides_stale_readings() {
+    fn compact_and_meters_follow_quota_view_and_hide_stale_readings() {
         let mut row = Limit {
             window: "Current session".into(),
             group: String::new(),
@@ -909,9 +928,17 @@ mod tests {
             description: String::new(),
         };
         assert!(compact_label(Provider::Claude, &row).contains("Claude"));
-        assert_eq!(compact_value(&row, false), "16%");
-        assert_eq!(compact_value(&row, true), "—");
+        assert_eq!(compact_value(&row, false, QuotaView::Remaining), "16%");
+        assert_eq!(compact_value(&row, false, QuotaView::Used), "84%");
+        assert_eq!(QuotaView::Remaining.ratio(&row), 0.16);
+        assert_eq!(QuotaView::Used.ratio(&row), 0.84);
+        assert_eq!(compact_value(&row, true, QuotaView::Remaining), "—");
+        assert_eq!(compact_value(&row, true, QuotaView::Used), "—");
+        row.remaining = 0.001;
+        assert_eq!(compact_value(&row, false, QuotaView::Remaining), "<0.01%");
+        assert_eq!(compact_value(&row, false, QuotaView::Used), ">99.99%");
         row.remaining = 0.;
-        assert_eq!(compact_value(&row, false), "0%");
+        assert_eq!(compact_value(&row, false, QuotaView::Remaining), "0%");
+        assert_eq!(compact_value(&row, false, QuotaView::Used), "100%");
     }
 }

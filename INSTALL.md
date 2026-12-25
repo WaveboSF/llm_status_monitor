@@ -1,4 +1,4 @@
-# Installing LLM Status Monitor 0.31
+# Installing LLM Status Monitor 0.40
 
 You need at least one signed-in terminal client. Install and sign in to
 `codex`, `claude` or `agy` before selecting it. The installer does not
@@ -12,9 +12,9 @@ Download the matching `.sha256` file from the same release. Compare the hash
 before opening the installer. In the download directory, run the command for
 your system.
 
-- Linux — `sha256sum -c LLM-Status-Monitor-0.31-Setup-amd64.run.sha256`
-- macOS — `shasum -a 256 -c LLM-Status-Monitor-0.31-macOS-universal-Setup.zip.sha256`
-- Windows PowerShell — `Get-FileHash .\LLM-Status-Monitor-0.31-Setup-x64.exe -Algorithm SHA256` and compare the result with the checksum file.
+- Linux — `sha256sum -c LLM-Status-Monitor-0.40-Setup-amd64.run.sha256`
+- macOS — `shasum -a 256 -c LLM-Status-Monitor-0.40-macOS-universal-Setup.zip.sha256`
+- Windows PowerShell — `Get-FileHash .\LLM-Status-Monitor-0.40-Setup-x64.exe -Algorithm SHA256` and compare the result with the checksum file.
 
 A checksum detects differences from the supplied file. The Windows build
 has no publisher signature. The macOS bundles have ad hoc signatures and
@@ -28,8 +28,8 @@ manager, permit execution in the file properties, then open the **.run**
 file. Alternatively run these commands from the download directory.
 
 ```sh
-chmod +x LLM-Status-Monitor-0.31-Setup-amd64.run
-./LLM-Status-Monitor-0.31-Setup-amd64.run
+chmod +x LLM-Status-Monitor-0.40-Setup-amd64.run
+./LLM-Status-Monitor-0.40-Setup-amd64.run
 ```
 
 Choose the folder, login startup, desktop shortcut and whether to open
@@ -72,7 +72,10 @@ LaunchAgent when selected in setup.
 
 ## First use
 
-Select one or more providers. Only those clients will run. To change the
+Select one or more providers. Only those clients will run. Choose **Remaining**
+or **Used** under **Crew → Show for all** to set the direction for all clients.
+The default is **Remaining**. Click the selected button again to use each
+client’s own convention. To change the
 15-minute default, open **Crew**, click the number, enter a value from
 5 to 99 and choose **Apply**. Use **Refresh** to retry after login or a network
 error. If the desktop cannot find an installed command, check its PATH.

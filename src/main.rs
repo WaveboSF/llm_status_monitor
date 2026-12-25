@@ -16,6 +16,7 @@ mod quota;
 mod ui;
 
 use monitor::{Settings, selection};
+use quota::Provider;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -89,11 +90,19 @@ fn main() -> ExitCode {
             .collect::<Vec<_>>();
         let mut status = ExitCode::SUCCESS;
         for (p, worker) in workers {
-            match worker.join().unwrap_or(Err("CLI worker stopped")) {
+            match worker
+                .join()
+                .unwrap_or(Err(quota::FetchError::WorkerStopped))
+            {
                 Ok(rows) => {
                     for row in rows {
                         let reset = ui::reset_label(&row, chrono::Local::now().timestamp());
-                        let mut parts = vec![p.title().to_string(), row.label(), row.percent(p)];
+                        let mut parts = vec![
+                            p.title().to_string(),
+                            row.label(),
+                            p.quota_view(settings.quota_view)
+                                .percent(&row, p == Provider::Agy),
+                        ];
                         if !reset.is_empty() {
                             parts.push(reset);
                         }
@@ -101,7 +110,8 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(e) => {
-                    eprintln!("{}: {e}", p.title());
+                    let retry = language::tr("Befehl erneut ausführen.", "Run the command again.");
+                    eprintln!("{}: {}\n{}", p.title(), e.message(), e.checklist(p, retry));
                     status = ExitCode::FAILURE;
                 }
             }

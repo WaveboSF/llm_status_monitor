@@ -44,16 +44,26 @@ echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"use
         .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    for names in [
-        "agy",
-        "codex,claude",
-        "codex,claude,agy",
-        "agy,codex,claude",
+    let config = dir.path().join("Library/Application Support");
+    let prefs = config.join("llm-status-monitor");
+    fs::create_dir_all(&prefs).unwrap();
+    for (names, view) in [
+        ("agy", None),
+        ("codex,claude", None),
+        ("codex,claude,agy", Some("remaining")),
+        ("agy,codex,claude", Some("unknown")),
+        ("codex,claude,agy", Some("used")),
+        ("codex,claude,agy", Some("provider")),
     ] {
+        let mut settings = serde_json::json!({"providers":names});
+        if let Some(view) = view {
+            settings["quota_view"] = view.into();
+        }
+        fs::write(prefs.join("settings.json"), settings.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_llm-status-monitor"))
             .env("LC_ALL", "C")
             .env("HOME", dir.path())
-            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_CONFIG_HOME", &config)
             .env("PATH", &bin)
             .args(["--once", "--providers", names])
             .output()
@@ -77,19 +87,78 @@ echo '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"use
                 .map(|line| line.split(" | ").next().unwrap())
                 .eq(titles)
         );
-        assert_eq!(
-            text.contains("12.50% left") || text.contains("12.50% übrig"),
-            names.contains("agy")
-        );
-        assert_eq!(
-            text.contains("64% used") || text.contains("64% verbraucht"),
-            names.contains("claude")
-        );
-        assert_eq!(
-            text.contains("80% left") || text.contains("80% übrig"),
-            names.contains("codex")
-        );
+        for (name, left, used) in [
+            ("agy", "12.50", "87.50"),
+            ("claude", "36", "64"),
+            ("codex", "80", "20"),
+        ] {
+            let present = if view == Some("used") || (view == Some("provider") && name == "claude")
+            {
+                text.contains(&format!("| {used}% used"))
+                    || text.contains(&format!("| {used}% verbraucht"))
+            } else {
+                text.contains(&format!("| {left}% left"))
+                    || text.contains(&format!("| {left}% übrig"))
+            };
+            assert_eq!(present, names.contains(name), "{text}");
+        }
         fs::remove_file(dir.path().join("calls")).unwrap();
+    }
+}
+
+#[test]
+fn missing_quotas_show_login_help_for_each_client_without_printing_raw_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, reply) in [
+        (
+            "codex",
+            r#"read -r init
+echo '{"id":1,"result":{}}'
+read -r ready
+read -r req
+echo '{"id":2,"result":{"rateLimits":{}}}'"#,
+        ),
+        (
+            "claude",
+            r#"echo '{"is_error":false,"result":"Estimated cost: private-data"}'"#,
+        ),
+        (
+            "agy",
+            r#"echo '{"status":"SUCCESS","command":{"data":{"groups":[]}}}'"#,
+        ),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{reply}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for locale in ["C", "de_DE.UTF-8"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_llm-status-monitor"))
+            .env("LC_ALL", locale)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("PATH", &bin)
+            .args(["--once", "--providers", "codex,claude,agy"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let german = errors.contains("Bitte Anmeldung prüfen.");
+        #[cfg(target_os = "linux")]
+        assert_eq!(german, locale.starts_with("de"));
+        let hint = if german {
+            "Bitte Anmeldung prüfen."
+        } else {
+            "Please check your login."
+        };
+        assert_eq!(errors.matches(hint).count(), 3, "{errors}");
+        for name in ["codex", "claude", "agy"] {
+            assert!(errors.contains(&format!(" {name} ")), "{errors}");
+        }
+        assert_eq!(errors.matches("\n3. ").count(), 3);
+        assert!(!errors.contains("private-data"));
     }
 }
 

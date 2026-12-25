@@ -22,6 +22,13 @@ impl Provider {
         }
     }
 
+    pub fn quota_view(self, override_view: Option<QuotaView>) -> QuotaView {
+        override_view.unwrap_or(match self {
+            Self::Claude => QuotaView::Used,
+            Self::Codex | Self::Agy => QuotaView::Remaining,
+        })
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
@@ -71,47 +78,76 @@ impl Limit {
             )
         }
     }
+}
 
-    pub fn remaining_percent(&self) -> String {
-        let p = self.remaining;
+// All clients report into Limit.remaining. Only the presentation can invert it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuotaView {
+    Remaining,
+    Used,
+}
+
+impl QuotaView {
+    pub fn value(self, row: &Limit) -> f64 {
+        match self {
+            Self::Remaining => row.remaining,
+            Self::Used => 100. - row.remaining,
+        }
+    }
+
+    pub fn ratio(self, row: &Limit) -> f32 {
+        (self.value(row) / 100.) as f32
+    }
+
+    pub fn number(self, row: &Limit, fixed: bool) -> String {
+        let p = self.value(row);
         if p > 0. && p < 0.005 {
             "<0.01%".into()
         } else if (99.995..100.).contains(&p) {
             ">99.99%".into()
-        } else {
+        } else if fixed || p.fract() != 0. {
             format!("{p:.2}%")
+        } else {
+            format!("{p:.0}%")
         }
     }
 
-    pub fn percent(&self, source: Provider) -> String {
-        if source == Provider::Agy {
-            return format!("{} {}", self.remaining_percent(), tr("übrig", "left"));
+    pub fn percent(self, row: &Limit, fixed: bool) -> String {
+        let suffix = match self {
+            Self::Remaining => tr("übrig", "left"),
+            Self::Used => tr("verbraucht", "used"),
+        };
+        format!("{} {suffix}", self.number(row, fixed))
+    }
+
+    pub fn alarm(self, row: &Limit) -> String {
+        if row.alert() == Alert::Empty {
+            return tr("Limit erreicht", "Limit reached").into();
         }
-        let (p, suffix) = if source == Provider::Claude {
-            (100. - self.remaining, tr("verbraucht", "used"))
-        } else {
-            (self.remaining, tr("übrig", "left"))
-        };
-        let value = if p > 0. && p < 0.005 {
-            "<0.01".to_string()
-        } else if p < 100. && p > 99.995 {
-            ">99.99".to_string()
-        } else if p.fract().abs() > 0.00001 {
-            format!("{p:.2}")
-        } else {
-            format!("{p:.0}")
-        };
-        format!("{value}% {suffix}")
+        let text = self.percent(row, false);
+        text.replace('.', tr(",", ".")).replace('%', tr(" %", "%"))
     }
 }
 
-pub type Quotas = Result<Vec<Limit>, &'static str>;
-const FORMAT: &str = "Unrecognized quota format";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchError {
+    Unavailable,
+    NoTempDir,
+    Incomplete,
+    Timeout,
+    DidNotExit,
+    NoQuota,
+    RequestFailed,
+    Format,
+    WorkerStopped,
+}
 
-fn percent(v: &Value) -> Result<f64, &'static str> {
+pub type Quotas = Result<Vec<Limit>, FetchError>;
+
+fn percent(v: &Value) -> Result<f64, FetchError> {
     v.as_f64()
         .filter(|x| (0.0..=100.0).contains(x))
-        .ok_or(FORMAT)
+        .ok_or(FetchError::Format)
 }
 
 pub fn parse(source: Provider, data: &Value) -> Quotas {
@@ -121,7 +157,8 @@ pub fn parse(source: Provider, data: &Value) -> Quotas {
         Provider::Agy => agy(data)?,
     };
     if rows.is_empty() {
-        Err("No quota data returned")
+        // Even a successful CLI call can return costs without quota windows.
+        Err(FetchError::NoQuota)
     } else {
         Ok(rows)
     }
@@ -129,7 +166,7 @@ pub fn parse(source: Provider, data: &Value) -> Quotas {
 
 fn codex(data: &Value) -> Quotas {
     let mut rows = vec![];
-    let mut add = |name: &str, item: &Value| -> Result<(), &'static str> {
+    let mut add = |name: &str, item: &Value| -> Result<(), FetchError> {
         let group = item["limitName"]
             .as_str()
             .unwrap_or(if name == "codex" { "" } else { name });
@@ -175,17 +212,20 @@ fn codex(data: &Value) -> Quotas {
 
 fn agy(data: &Value) -> Quotas {
     if data["status"] != "SUCCESS" {
-        return Err("Usage request failed");
+        return Err(FetchError::RequestFailed);
     }
     let mut rows = vec![];
-    for group in data["command"]["data"]["groups"].as_array().ok_or(FORMAT)? {
-        let name = group["name"].as_str().ok_or(FORMAT)?;
-        for bucket in group["buckets"].as_array().ok_or(FORMAT)? {
-            let w = bucket["window"].as_str().ok_or(FORMAT)?;
+    for group in data["command"]["data"]["groups"]
+        .as_array()
+        .ok_or(FetchError::Format)?
+    {
+        let name = group["name"].as_str().ok_or(FetchError::Format)?;
+        for bucket in group["buckets"].as_array().ok_or(FetchError::Format)? {
+            let w = bucket["window"].as_str().ok_or(FetchError::Format)?;
             let remaining = bucket["remaining_fraction"]
                 .as_f64()
                 .filter(|f| (0.0..=1.0).contains(f))
-                .ok_or(FORMAT)?
+                .ok_or(FetchError::Format)?
                 * 100.;
             let reset = bucket["reset_time"]
                 .as_str()
@@ -254,12 +294,12 @@ fn claude(data: &Value, now: DateTime<Local>) -> Quotas {
     ).unwrap()
     });
     if data["is_error"] != false {
-        return Err("Usage request failed");
+        return Err(FetchError::RequestFailed);
     }
     let mut rows = vec![];
     for line in data["result"]
         .as_str()
-        .ok_or(FORMAT)?
+        .ok_or(FetchError::Format)?
         .lines()
         .map(str::trim)
     {
@@ -270,7 +310,7 @@ fn claude(data: &Value, now: DateTime<Local>) -> Quotas {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.0..=100.0).contains(v))
-            .ok_or(FORMAT)?;
+            .ok_or(FetchError::Format)?;
         let reset_text = line
             .split_once("resets ")
             .map(|(_, s)| s.split('·').next().unwrap_or("").trim().to_string());
@@ -372,12 +412,35 @@ mod tests {
             {"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":1}]}
         ]}}})).unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].remaining_percent(), "96.02%");
+        assert_eq!(QuotaView::Remaining.number(&rows[0], true), "96.02%");
         assert!(rows[0].reset.is_some());
         assert!(rows[1].short);
-        assert_eq!(rows[1].remaining_percent(), "84.07%");
+        assert_eq!(QuotaView::Remaining.number(&rows[1], true), "84.07%");
         assert_eq!(rows[2].remaining, 100.);
         assert_eq!(rows[2].reset, None);
+    }
+
+    #[test]
+    fn missing_quotas_are_distinct_from_invalid_values_for_all_clients() {
+        let cost = json!({"is_error":false,"result":"Estimated cost: $0.00\nTotal duration: 0s"});
+        assert_eq!(
+            parse(Provider::Claude, &cost).unwrap_err(),
+            FetchError::NoQuota
+        );
+        let empty = json!({"status":"SUCCESS","command":{"data":{"groups":[]}}});
+        assert_eq!(
+            parse(Provider::Agy, &empty).unwrap_err(),
+            FetchError::NoQuota
+        );
+        let invalid = json!({"is_error":false,"result":"Current week: 101% used"});
+        assert_eq!(
+            parse(Provider::Claude, &invalid).unwrap_err(),
+            FetchError::Format
+        );
+        assert_eq!(
+            parse(Provider::Codex, &json!({})).unwrap_err(),
+            FetchError::NoQuota
+        );
     }
 
     #[test]
