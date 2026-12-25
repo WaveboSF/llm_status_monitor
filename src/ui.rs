@@ -81,7 +81,7 @@ fn native_options(app: &App) -> eframe::NativeOptions {
         event_loop_builder: Some(Box::new(crate::platform::window)),
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("LLM Status Monitor {}", crate::VERSION))
+            .with_title("LLM Status Monitor")
             .with_transparent(!choose && settings.appearance.transparency > 0)
             // Transition after mapping. Early requests can be lost, while
             // winit on Windows skips a level it thinks is already active.
@@ -1466,10 +1466,7 @@ mod tests {
         for mini in [false, true] {
             app.compact = mini;
             let opts = native_options(&app).viewport;
-            assert_eq!(
-                opts.title,
-                Some(format!("LLM Status Monitor {}", crate::VERSION))
-            );
+            assert_eq!(opts.title.as_deref(), Some("LLM Status Monitor"));
             assert_eq!(opts.transparent, Some(true));
             assert_eq!(opts.window_level, Some(egui::WindowLevel::Normal));
             app.level_pending = true;
