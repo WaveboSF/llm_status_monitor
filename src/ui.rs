@@ -172,7 +172,7 @@ pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> efr
             if app.reopen && !app.quit {
                 continue;
             }
-            if app.quit || app.tray.is_none() || app.columns.is_empty() {
+            if app.quit || !app.has_tray() || app.columns.is_empty() {
                 return Ok(());
             }
             app.compact = false;
@@ -182,7 +182,7 @@ pub fn run(settings: Settings, choose: bool, persist: bool, hidden: bool) -> efr
         }
         // Keep the measurements and their deadlines alive without a GPU window.
         app.poll(None);
-        if app.tray.is_none() {
+        if !app.has_tray() {
             visible = true;
             continue;
         }
@@ -677,7 +677,7 @@ impl App {
             return;
         }
         if self.compact {
-            if self.tray.is_some() {
+            if self.has_tray() {
                 ctx.send_viewport_cmd(View::Close);
             }
             return;
@@ -697,9 +697,9 @@ impl App {
         for col in &mut self.columns {
             col.tick(ctx, now, &self.settings);
         }
-        if self.tray.as_mut().is_some_and(|t| !t.available()) {
-            self.tray = None;
-        }
+    }
+    fn has_tray(&mut self) -> bool {
+        self.tray.as_mut().is_some_and(|tray| tray.available())
     }
     fn store(&mut self) {
         self.dirty = false;

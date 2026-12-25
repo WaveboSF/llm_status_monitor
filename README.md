@@ -98,6 +98,10 @@ Warning colors still take priority when a quota runs low.
   quota between checks. Old readings are marked stale when a check fails.
 - With a system tray, closing the window keeps the monitor running. Use the
   tray or menu bar to open it, refresh, change providers or quit completely.
+  On Linux, if the tray stops responding, the window stays usable and
+  the monitor retries the tray connection in the background. If you start
+  it at login and the tray remains unavailable, the window opens after
+  about 30 seconds.
   Login startup runs in the background after the initial selection.
 - **About** shows the version, copyright and license.
 

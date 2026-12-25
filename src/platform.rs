@@ -3,7 +3,11 @@ use crate::{language::tr, ui::Action};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::mpsc::Sender,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -200,17 +204,19 @@ impl Menu {
 }
 
 pub struct Tray {
-    connection: Connection,
-    checked: Instant,
+    registered: Arc<AtomicBool>,
+    login_deadline: Option<Instant>,
 }
 impl Tray {
-    fn register(&self) -> zbus::Result<bool> {
-        let proxy = zbus::blocking::Proxy::new(
-            &self.connection,
-            WATCHER,
-            "/StatusNotifierWatcher",
-            WATCHER,
-        )?;
+    fn register(connection: &Connection) -> zbus::Result<bool> {
+        // A stalled watcher can leave the proxy's initial GetAll pending forever.
+        // Use individual method calls with the connection's timeout instead.
+        let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(connection)
+            .destination(WATCHER)?
+            .path("/StatusNotifierWatcher")?
+            .interface(WATCHER)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()?;
         if !proxy.get_property::<bool>("IsStatusNotifierHostRegistered")? {
             return Ok(false);
         }
@@ -221,11 +227,11 @@ impl Tray {
             .any(|id| id == &format!("{NAME}{ITEM}") || id == NAME))
     }
     pub fn available(&mut self) -> bool {
-        if self.checked.elapsed() < Duration::from_secs(30) {
+        if self.registered.load(Ordering::Relaxed) {
+            self.login_deadline = None;
             return true;
         }
-        self.checked = Instant::now();
-        self.register().unwrap_or(false)
+        self.login_deadline.is_some_and(|end| Instant::now() < end)
     }
     pub fn idle(&self) -> Duration {
         Duration::from_secs(1)
@@ -262,20 +268,32 @@ pub fn connect(
         }
         Err(err) => return Err(err.into()),
     }
-    let tray = Tray {
-        connection,
-        checked: Instant::now(),
-    };
-    // At login the desktop's watcher may start after this application.
-    loop {
-        if matches!(tray.register(), Ok(true)) {
-            return Ok(Some(tray));
-        }
-        if !hidden || tray.checked.elapsed() > Duration::from_secs(30) {
-            return Err("no tray host".into());
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
+    // Keep ownership of NAME and accept activation even when the tray is down.
+    // A single worker handles both the initial probe and subsequent retries.
+    let registered = Arc::new(AtomicBool::new(false));
+    let status = Arc::downgrade(&registered);
+    let login_deadline = (hidden && !choose).then(|| Instant::now() + Duration::from_secs(30));
+    thread::Builder::new()
+        .name("tray-watcher".into())
+        .spawn(move || {
+            let mut starting = login_deadline;
+            while let Some(status) = status.upgrade() {
+                let ready = Tray::register(&connection).unwrap_or(false);
+                status.store(ready, Ordering::Relaxed);
+                if ready {
+                    starting = None;
+                }
+                thread::sleep(if starting.is_some_and(|end| Instant::now() < end) {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(30)
+                });
+            }
+        })?;
+    Ok(Some(Tray {
+        registered,
+        login_deadline,
+    }))
 }
 
 fn german_locale(locale: &str) -> bool {
@@ -401,6 +419,25 @@ pub fn font(mono: bool) -> Option<(Vec<u8>, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_grace_is_limited_to_login_and_ends_on_registration() {
+        let mut tray = Tray {
+            registered: Arc::new(AtomicBool::new(false)),
+            login_deadline: None,
+        };
+        assert!(!tray.available());
+        tray.login_deadline = Some(Instant::now());
+        assert!(!tray.available());
+        tray.login_deadline = Some(Instant::now() + Duration::from_secs(30));
+        assert!(tray.available());
+        tray.registered.store(true, Ordering::Relaxed);
+        assert!(tray.available());
+        tray.registered.store(false, Ordering::Relaxed);
+        assert!(!tray.available());
+        tray.registered.store(true, Ordering::Relaxed);
+        assert!(tray.available());
+    }
+
     #[test]
     fn locales() {
         for name in ["de_DE.UTF-8", "de-AT", "de:en", "de_CH", "DE"] {

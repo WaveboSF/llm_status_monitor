@@ -1,5 +1,7 @@
 # LLM Status Monitor 0.40
 
+- Linux update: the window now opens and stays responsive even if the
+  system tray stops answering. Tray registration retries in the background.
 - In **Crew**, select **Remaining** or **Used** for every client. Click the
   active choice again to restore the individual clients' conventions.
 - Follow a short checklist if a quota is missing. Desktop notifications can
